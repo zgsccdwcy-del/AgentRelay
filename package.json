@@ -1,0 +1,64 @@
+{
+    "name":  "agent-relay",
+    "productName":  "AgentRelay",
+    "version":  "1.0.0",
+    "description":  "Picks up coding-agent tasks that stopped at a usage limit: Codex, Claude, Antigravity and WorkBuddy.",
+    "main":  "src/main.js",
+    "license":  "MIT",
+    "author":  "AgentRelay contributors",
+    "private":  true,
+    "engines":  {
+                    "node":  "\u003e=22.13"
+                },
+    "scripts":  {
+                    "start":  "electron .",
+                    "test":  "node --test test/*.test.js",
+                    "dist":  "electron-builder --win --publish never"
+                },
+    "dependencies":  {
+                         "koffi":  "^3.5.1"
+                     },
+    "build":  {
+                  "appId":  "io.github.agentrelay.app",
+                  "productName":  "AgentRelay",
+                  "directories":  {
+                                      "output":  "dist",
+                                      "buildResources":  "build"
+                                  },
+                  "files":  [
+                                "src/**/*",
+                                "build/icon.png",
+                                "build/tray.png",
+                                "package.json"
+                            ],
+                  "asarUnpack":  [
+                                     "**/node_modules/koffi/**"
+                                 ],
+                  "win":  {
+                              "target":  [
+                                             "nsis",
+                                             "portable"
+                                         ],
+                              "icon":  "build/icon.ico"
+                          },
+                  "nsis":  {
+                               "oneClick":  false,
+                               "perMachine":  false,
+                               "allowToChangeInstallationDirectory":  true,
+                               "createDesktopShortcut":  true,
+                               "artifactName":  "AgentRelay-Setup-${version}.${ext}"
+                           },
+                  "portable":  {
+                                   "artifactName":  "AgentRelay-Portable-${version}.${ext}"
+                               }
+              },
+    "devDependencies":  {
+                            "electron":  "^45.8.2",
+                            "electron-builder":  "^26.18.0"
+                        },
+    "repository":  {
+                       "type":  "git",
+                       "url":  "https://github.com/zgsccdwcy-del/AgentRelay.git"
+                   },
+    "homepage":  "https://github.com/zgsccdwcy-del/AgentRelay"
+}
