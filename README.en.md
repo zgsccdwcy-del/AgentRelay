@@ -8,7 +8,7 @@ Works with **Codex**, **Claude**, **Antigravity** and **WorkBuddy**. Windows onl
 
 ![Track page](docs/track-en.png)
 
-Each app gets a lane on the track, with time running left to right. A red line marks when a task stopped, a ring when the quota resets, a yellow baton when the task was continued. The remaining quota sits on the right.
+Each app gets a lane on the track, with time running left to right. A red pin marks where a task stopped, red stripes the wait for quota, a white ring the reset, a yellow pin the continue and a green check the finish. Remaining quota sits on the right.
 
 ## Download
 
@@ -18,6 +18,12 @@ Get one of these from [Releases](../../releases):
 - `AgentRelay-Portable-<version>.exe` runs without installing.
 
 Python and Node.js are not needed. The installer is not code-signed, so Windows may show "Windows protected your PC" the first time: choose "More info", then "Run anyway".
+
+## How to use it
+
+1. Install and open AgentRelay. **There is nothing to sign in to**, and it never touches your passwords.
+2. Keep signing in to and using Codex, Claude, Antigravity or WorkBuddy as usual. On first start AgentRelay lists the apps it found on this computer.
+3. Close the window and AgentRelay stays in the tray. A task that runs out of quota shows up on the track; once the quota is back, AgentRelay continues it in the same conversation through the app's own, already signed-in program.
 
 ## What it does
 
@@ -51,6 +57,27 @@ AgentRelay **never** switches accounts for you.
 "Continue after switching accounts" is off by default. Many services do not allow rotating several accounts to stretch usage limits, and doing so may get accounts disabled. Check the provider's terms before turning it on; it is your responsibility.
 
 If a provider disables an account, AgentRelay only tells you and does not try to work around it. Appeal through the app as it describes.
+
+## Using it with Cockpit Tools
+
+[Cockpit Tools](https://github.com/jlcodes99/cockpit-tools) is an account manager for AI tools. After it switches accounts or restarts Codex, its session resume sends a continue prompt to the conversations that were cut off.
+
+Both can run at the same time:
+
+| Situation | Who continues the task |
+|---|---|
+| Codex after a switch or restart through Cockpit Tools | Cockpit Tools goes first. AgentRelay waits 3 minutes and continues the task only if it is still stopped |
+| Codex waiting for quota on the same account | AgentRelay |
+| Claude, WorkBuddy and the other apps | AgentRelay |
+
+That way no task gets the continue message twice. AgentRelay notices Cockpit Tools by `cockpit-tools.exe` running; nothing needs to be set up.
+
+Suggested setup:
+
+1. In Cockpit Tools, turn on session resume for your Codex instance under multi-instance, session resume.
+2. In AgentRelay, turn on "Continue after switching accounts" for Codex as the fallback when Cockpit Tools does not pick a task up.
+
+AgentRelay never switches accounts and never asks Cockpit Tools to switch; that stays your decision. Keep the note above in mind: rotating accounts to stretch usage limits may break the terms of service and get accounts disabled.
 
 ## Privacy
 

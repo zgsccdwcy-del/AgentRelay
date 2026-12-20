@@ -33,6 +33,7 @@ exports.engine = (store) => {
     { type: 'finished', app: 'antigravity', title: say('关卡地图配色', 'Level map colours'), at: now - 6.1 * HOUR }, { type: 'quota', app: 'codex', used: 90, hours: 5, at: now - 1.7 * HOUR },
     { type: 'stopped', app: 'claude', title: apps[1].tasks[0].title, at: now - 3.4 * HOUR, resetsAt: now + 0.7 * HOUR }, { type: 'stopped', app: 'codex', title: apps[0].tasks[0].title, at: now - 1.2 * HOUR, resetsAt: now + 1.6 * HOUR },
   ].sort((a, b) => a.at - b.at);
+  if (process.argv.includes('--empty')) { history.length = 0; for (const a of apps) a.tasks = []; Object.assign(apps[2], { running: false, quota: null }); Object.assign(apps[3], { installed: false, running: false }); }
   let pausedUntil = 0;
   const engine = new EventEmitter();
   const changed = async () => { engine.emit('change'); return { ok: true }; };

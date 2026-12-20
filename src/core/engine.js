@@ -5,13 +5,16 @@ const { HOUR } = require('./util');
 const QUOTA_EVERY = 5 * 60_000;
 const SETTLE = 20_000; // give a freshly started app time to load
 const GRACE = 60_000; // limits can lag slightly behind their announced reset time
+const HANDOFF = 3 * 60_000; // an account switcher that continues tasks itself gets this long to do it
+// Account switchers that continue Codex tasks after switching. Leaving them a head start avoids sending the message twice.
+const SWITCHERS = { 'cockpit-tools.exe': 'Cockpit Tools' };
 
 /**
  * Decides what to do with one stopped task. Pure, so every rule is testable.
  * Returns { action: 'resume' | 'wait' | 'none', why }.
  */
 function decide(task, ctx) {
-  const { now, settings, state, app, quota, blocked, accountChanged } = ctx;
+  const { now, settings, state, app, quota, blocked, accountChanged, switcher, switchedAt } = ctx;
   const options = settings.apps[task.app];
   if (state.ignored[task.key]) return { action: 'none', why: 'ignored' };
   if (state.handled[task.key]) return { action: 'none', why: 'handled' };
@@ -20,6 +23,10 @@ function decide(task, ctx) {
   if (task.reason === 'restart' && !settings.resumeRestarted) return { action: 'none', why: 'off' };
   if ((state.attempts[`${task.app}:${task.id}`] || []).filter((at) => at > now - 24 * HOUR).length >= settings.maxPerDay) return { action: 'none', why: 'tooMany' };
   if (accountChanged && !options.acrossAccounts) return { action: 'wait', why: 'accountChanged' };
+  if (switcher && task.app === 'codex' && (accountChanged || task.reason === 'restart')) {
+    const since = Math.max(accountChanged ? switchedAt || 0 : 0, app.startedAt || 0);
+    if (now - since < HANDOFF) return { action: 'wait', why: 'otherTool' };
+  }
 
   if (task.reason === 'quota') {
     if (quota) {
@@ -78,7 +85,8 @@ class Engine extends EventEmitter {
   async #check() {
     const force = this.forceQuota; this.forceQuota = false;
     let processes = [];
-    try { processes = this.listProcesses(new Set(this.adapters.flatMap((a) => a.processNames))); } catch (error) { this.processError = error.message; }
+    try { processes = this.listProcesses(new Set([...this.adapters.flatMap((a) => a.processNames), ...Object.keys(SWITCHERS)])); } catch (error) { this.processError = error.message; }
+    this.switcher = SWITCHERS[processes.find((p) => SWITCHERS[p.name])?.name] || null;
     await Promise.all(this.adapters.map((adapter) => this.#checkApp(adapter, processes.filter((p) => adapter.processNames.includes(p.name)), force)));
     this.checkedAt = Date.now();
     this.emit('change');
@@ -116,7 +124,8 @@ class Engine extends EventEmitter {
 
   #describe(task, adapter, view) {
     const verdict = decide(task, { now: Date.now(), settings: this.store.settings, state: this.store.state, app: view, quota: view.quota,
-      blocked: view.blocked, mode: adapter.mode, accountChanged: this.#accountChangedSince(task.app, task.at) });
+      blocked: view.blocked, mode: adapter.mode, accountChanged: this.#accountChangedSince(task.app, task.at),
+      switcher: this.switcher, switchedAt: this.store.state.accounts[task.app]?.at(-1)?.since });
     const run = this.runs.get(task.key);
     return { ...task, ...verdict, running: Boolean(run) };
   }
@@ -224,7 +233,7 @@ class Engine extends EventEmitter {
   }
 
   snapshot() {
-    return { apps: [...this.apps.values()], history: this.store.state.history.slice(-200), pausedUntil: this.store.state.pausedUntil, checkedAt: this.checkedAt || 0 };
+    return { switcher: this.switcher, apps: [...this.apps.values()], history: this.store.state.history.slice(-200), pausedUntil: this.store.state.pausedUntil, checkedAt: this.checkedAt || 0 };
   }
 }
 

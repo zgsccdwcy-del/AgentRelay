@@ -24,6 +24,15 @@ test('decide: continues only when there is room to', () => {
   assert.equal(why(task(), context({ app: { running: true, startedAt: now - 1000 } })), 'wait:starting');
 });
 
+test('decide: an account switcher that continues tasks itself goes first', () => {
+  const c = (o) => { const x = context({ accountChanged: true, switcher: 'Cockpit Tools', switchedAt: now - MIN, ...o }); x.settings.apps.codex.acrossAccounts = true; x.settings.apps.claude.acrossAccounts = true; return x; };
+  assert.equal(why(task(), c()), 'wait:otherTool');
+  assert.equal(why(task(), c({ switchedAt: now - 5 * MIN })), 'resume:ready', 'after the head start the task is still stopped, so continue it');
+  assert.equal(why(task(), c({ switcher: null })), 'resume:ready');
+  assert.equal(why(task({ app: 'claude', resetsAt: now - 2 * MIN }), c({ quota: null })), 'resume:ready', 'only Codex is continued by the switcher');
+  assert.equal(why(task({ reason: 'restart' }), context({ switcher: 'Cockpit Tools', app: { running: true, startedAt: now - MIN } })), 'wait:otherTool');
+});
+
 test('decide: a disabled account is never worked around', () => {
   const c = context({ accountChanged: true }); c.settings.apps.antigravity.acrossAccounts = true;
   assert.equal(why(task({ app: 'antigravity', reason: 'account' }), c), 'none:accountDisabled');

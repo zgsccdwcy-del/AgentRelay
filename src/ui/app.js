@@ -1,5 +1,5 @@
 'use strict';
-/* global i18n, relay */
+/* global i18n, relay, icon */
 const HOUR = 3600_000;
 const BEFORE = 12 * HOUR; const AFTER = 6 * HOUR; // the stretch of time the track shows
 const $ = (id) => document.getElementById(id);
@@ -44,6 +44,7 @@ function render(next) {
   if (tab === 'Settings' && $('page').dataset.tab === 'Settings' && $('page').dataset.lang === t.lang) return renderPermission();
   Object.assign($('page').dataset, { tab, lang: t.lang });
   $('page').replaceChildren(...{ Track: trackPage, History: historyPage, Settings: settingsPage }[tab]());
+  if (tab === 'Track') requestAnimationFrame(layoutLabels);
   renderPermission();
 }
 
@@ -66,9 +67,10 @@ function trackPage() {
   const paused = view.pausedUntil > now;
   const summary = paused ? (view.pausedUntil - now > 30 * 24 * HOUR ? t('pausedManual') : t('pausedUntil', { time: t.time(view.pausedUntil) })) : open.length ? t('waitingN', { n: open.length }) : t('allMoving');
   return [
-    el('p', { class: 'status' }, el('strong', {}, summary), el('span', {}, t('watching', { n: installed.filter((a) => a.on).length })),
-      el('span', { class: 'key' }, ['stopped', 'reset', 'resumed', 'failed'].map((kind) => el('span', {}, el('i', { class: `mark ${kind}` }), t(`key${kind[0].toUpperCase()}${kind.slice(1)}`))))),
-    el('div', { class: 'track', style: { '--now': `${(BEFORE / (BEFORE + AFTER)) * 100}%` } }, view.apps.map((a) => lane(a, now)), axis(now)),
+    !view.history.length && !tasks.length ? welcome() : null,
+    el('p', { class: 'status' }, el('strong', {}, summary), el('span', {}, t('watching', { n: installed.filter((a) => a.on).length }))),
+    el('div', { class: 'track' }, view.apps.map((a) => lane(a, now)), axis(now)),
+    legend(),
     el('h2', {}, t('tasksHeading')),
     open.length ? el('ul', { class: 'tasks' }, open.map(taskRow)) : el('div', { class: 'empty' }, el('strong', {}, t('emptyTitle')), el('p', {}, t('emptyBody'))),
     done.length ? button(t(showDone ? 'hideDone' : 'showDone', { n: done.length }), () => { showDone = !showDone; render(view); }, 'plain') : null,
@@ -76,53 +78,137 @@ function trackPage() {
   ].filter(Boolean);
 }
 
+/** First run: nothing has happened yet, so say how it works instead of showing an empty track. */
+function welcome() {
+  const state = (a) => (!a.installed ? ['missing', 'startMissing'] : a.running ? ['ok', 'startRunning'] : ['found', 'startFound']);
+  return el('section', { class: 'welcome' },
+    el('h2', {}, t('startTitle')), el('p', {}, t('startBody')),
+    el('ul', {}, view.apps.map((a) => { const [kind, key] = state(a); return el('li', { class: kind }, icon(kind === 'missing' ? 'circleDashed' : 'circleCheck', 18), el('b', {}, a.name), el('span', {}, t(key)), el('small', {}, t(`app.${a.id}`))); })),
+    el('p', { class: 'welcome-foot' }, t('startTray')));
+}
+
 const place = (at, now) => ((at - (now - BEFORE)) / (BEFORE + AFTER)) * 100;
+const clamp = (n) => Math.min(100, Math.max(0, n));
+const PIN = {
+  stopped: { icon: 'pause', label: 'pinStopped', tip: 'laneStopped' }, reset: { icon: 'timerReset', label: 'pinReset', tip: 'laneReset' },
+  resumed: { icon: 'play', label: 'pinResumed', tip: 'laneResumed' }, finished: { icon: 'check', label: 'pinFinished', tip: 'laneFinished' },
+  failed: { icon: 'x', label: 'pinFailed', tip: 'laneFailed' }, disabled: { icon: 'ban', label: 'pinDisabled', tip: 'laneDisabled' },
+};
+
+/** What happened in one lane: points in time, and stretches between them. */
+function laneEvents(app, now) {
+  const points = []; const bands = [];
+  const same = (a, b) => (a.id && b.id ? a.id === b.id : a.title === b.title);
+  const history = view.history.filter((e) => e.app === app.id).sort((a, b) => a.at - b.at);
+  for (const [i, e] of history.entries()) {
+    const kind = { stopped: 'stopped', disabled: 'disabled', resumed: 'resumed', finished: 'finished', failed: 'failed' }[e.type];
+    if (!kind) continue;
+    points.push({ kind, at: e.at, title: e.title });
+    const next = history.slice(i + 1).find((x) => same(x, e) && x.type !== 'quota');
+    if (e.type === 'stopped' && next && ['resumed', 'failed'].includes(next.type)) bands.push({ kind: 'wait', from: e.at, to: next.at });
+    if (e.type === 'resumed' && next && ['finished', 'failed', 'stopped'].includes(next.type)) bands.push({ kind: 'run', from: e.at, to: next.at });
+    if (e.type === 'resumed' && !next && app.tasks.some((x) => x.running && same(x, e))) bands.push({ kind: 'run', from: e.at, to: now });
+  }
+  for (const task of app.tasks) {
+    if (!points.some((p) => p.at === task.at)) points.push({ kind: task.reason === 'account' ? 'disabled' : 'stopped', at: task.at, title: task.title });
+    if (task.action !== 'wait') continue;
+    const until = task.resetsAt && task.resetsAt > task.at ? task.resetsAt : now;
+    bands.push({ kind: 'wait', from: task.at, to: Math.max(until, now) });
+    if (task.resetsAt) points.push({ kind: 'reset', at: task.resetsAt, title: task.title });
+  }
+  return { points: points.sort((a, b) => a.at - b.at), bands };
+}
 
 function lane(app, now) {
-  const visible = (at) => at && at > now - BEFORE && at < now + AFTER;
-  const pieces = [];
-  const mark = (kind, at, text) => { if (visible(at)) pieces.push(el('button', { type: 'button', class: `mark ${kind}`, title: text, 'aria-label': text, style: { left: `${place(at, now)}%` } })); };
-  for (const task of app.tasks) {
-    mark('stopped', task.at, t('laneStopped', { time: t.time(task.at), title: task.title }));
-    if (task.action !== 'wait' || !visible(task.at)) continue;
-    const end = Math.min(Math.max(task.resetsAt || now, now), now + AFTER);
-    pieces.push(el('div', { class: 'span', style: { left: `${place(task.at, now)}%`, width: `${place(end, now) - place(task.at, now)}%` } }));
-    mark('reset', task.resetsAt, t('laneReset', { time: t.time(task.resetsAt) }));
-  }
-  for (const event of view.history.filter((e) => e.app === app.id)) {
-    const { at } = event;
-    if (event.type === 'stopped' && !app.tasks.some((task) => task.at === at)) mark('stopped', at, t('laneStopped', { time: t.time(at), title: event.title }));
-    if (event.type === 'resumed') mark('resumed', at, t('laneResumed', { time: t.time(at), title: event.title }));
-    if (event.type === 'failed') mark('failed', at, t('laneFailed', { time: t.time(at), title: event.title }));
-  }
   const usable = app.installed && app.on;
   const state = !app.installed ? t('notInstalled') : !app.on ? t('off') : app.error ? t('readError', { error: app.error }) : app.blocked ? t('reason.account') : app.running ? t('running') : t('closed');
-  return el('div', { class: `lane ${usable ? '' : 'quiet'}` }, el('div', { class: 'lane-name' }, el('b', {}, app.name), el('span', {}, state)), el('div', { class: 'lane-run' }, pieces), el('div', { class: 'lane-quota' }, usable ? quota(app) : null));
+  const tone = !usable ? 'idle' : app.error || app.blocked ? 'bad' : app.running ? 'ok' : 'idle';
+  const run = el('div', { class: 'lane-run' }, el('div', { class: 'future', style: { left: `${place(now, now)}%` } }), el('div', { class: 'lane-line' }), el('div', { class: 'now-line', style: { left: `${place(now, now)}%` } }));
+  if (usable) {
+    const { points, bands } = laneEvents(app, now);
+    for (const band of bands) {
+      const from = clamp(place(band.from, now)); const to = clamp(place(band.to, now));
+      if (to > from) run.append(el('div', { class: `band ${band.kind}`, style: { left: `${from}%`, width: `${to - from}%` } }));
+    }
+    // Points closer together than a pin's width share one pin, so nothing is drawn on top of another.
+    const gap = (BEFORE + AFTER) * (30 / (laneWidth || 800));
+    const groups = [];
+    for (const p of points.filter((x) => x.at > now - BEFORE && x.at < now + AFTER)) {
+      const last = groups.at(-1);
+      if (last && p.at - last.at < gap) last.items.push(p); else groups.push({ at: p.at, items: [p] });
+    }
+    for (const group of groups) {
+      const top = group.items.at(-1); const pin = PIN[top.kind];
+      const lines = group.items.map((p) => t(PIN[p.kind].tip, { time: t.time(p.at), title: p.title || '' }));
+      run.append(el('button', { type: 'button', class: `pin ${top.kind}`, title: lines.join('\n'), 'aria-label': lines.join('; '), style: { left: `${place(group.at, now)}%` } },
+        icon(pin.icon, 13), group.items.length > 1 ? el('span', { class: 'count' }, String(group.items.length)) : null),
+      el('span', { class: `pin-label ${top.kind}`, style: { left: `${place(group.at, now)}%` } }, el('b', {}, clock(top.at)), t(pin.label)));
+    }
+  }
+  return el('div', { class: `lane ${usable ? '' : 'quiet'}` },
+    el('div', { class: 'lane-name' }, el('span', { class: `badge ${app.id}` }, { codex: 'Cx', claude: 'Cl', antigravity: 'Ag', workbuddy: 'WB' }[app.id] || app.name.slice(0, 2)),
+      el('div', {}, el('b', {}, app.name), el('span', { class: `state ${tone}` }, state))),
+    run, el('div', { class: 'lane-quota' }, usable ? quota(app) : null));
+}
+
+const clock = (at) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+let laneWidth = 0;
+
+/** Labels go above the line, or below when the space above is taken; one that fits nowhere stays in the tooltip. */
+function layoutLabels() {
+  for (const run of document.querySelectorAll('.lane-run')) {
+    laneWidth = run.clientWidth;
+    const box = run.getBoundingClientRect();
+    const rows = { up: -Infinity, down: -Infinity };
+    for (const label of [...run.querySelectorAll('.pin-label')].sort((a, b) => parseFloat(a.style.left) - parseFloat(b.style.left))) {
+      label.classList.remove('up', 'down', 'hidden'); label.style.marginLeft = '0px';
+      const width = label.offsetWidth; const x = (parseFloat(label.style.left) / 100) * box.width;
+      const start = Math.min(Math.max(x - width / 2, 4), box.width - width - 4);
+      label.style.marginLeft = `${start - (x - width / 2)}px`;
+      const row = start > rows.up + 8 ? 'up' : start > rows.down + 8 ? 'down' : null;
+      if (!row) { label.classList.add('hidden'); continue; }
+      label.classList.add(row); rows[row] = start + width;
+    }
+  }
+}
+window.addEventListener('resize', () => { if (tab === 'Track') layoutLabels(); });
+
+function legend() {
+  const swatch = (kind) => el('span', { class: `swatch ${kind}` });
+  const pin = (kind) => el('span', { class: `pin mini ${kind}` }, icon(PIN[kind].icon, 10));
+  return el('div', { class: 'legend' },
+    el('span', {}, pin('stopped'), t('pinStopped')), el('span', {}, swatch('wait'), t('keyWaiting')), el('span', {}, pin('reset'), t('pinReset')),
+    el('span', {}, pin('resumed'), t('pinResumed')), el('span', {}, swatch('run'), t('keyRunning')), el('span', {}, pin('finished'), t('pinFinished')), el('span', {}, pin('failed'), t('pinFailed')));
 }
 
 function quota(app) {
-  if (!app.quota) return app.id === 'claude' || app.id === 'workbuddy' ? t('noQuota') : t('quotaPending');
+  if (!app.quota) return el('span', { class: 'quota-note' }, app.id === 'claude' || app.id === 'workbuddy' ? t('noQuota') : t('quotaPending'));
   // Several model groups can share a window length; the tightest one matters.
   const tightest = new Map();
   for (const w of app.quota.windows) if (!tightest.has(w.hours) || tightest.get(w.hours).used < w.used) tightest.set(w.hours, w);
-  return [...tightest.values()].sort((a, b) => a.hours - b.hours).map((w) => el('div', { class: 'quota-row', title: w.resetsAt ? t('laneReset', { time: t.time(w.resetsAt) }) : '' },
-    el('span', {}, t.window(w.hours)), el('b', { class: w.used >= view.settings.alertAt ? 'low' : '' }, t('left', { n: Math.max(0, 100 - w.used) }))));
+  return [...tightest.values()].sort((a, b) => a.hours - b.hours).map((w) => {
+    const left = Math.max(0, Math.min(100, 100 - w.used)); const low = w.used >= view.settings.alertAt;
+    return el('div', { class: `quota-row ${low ? 'low' : ''}`, title: w.resetsAt ? t('laneReset', { time: t.time(w.resetsAt) }) : '' },
+      el('span', {}, t.window(w.hours)), el('span', { class: 'meter' }, el('i', { style: { width: `${left}%` } })), el('b', {}, `${left}%`));
+  });
 }
 
 function axis(now) {
-  const labels = [];
+  const ticks = [];
   const first = new Date(now - BEFORE); first.setMinutes(0, 0, 0);
   for (let at = first.getTime() + HOUR; at < now + AFTER; at += HOUR) {
-    const hour = new Date(at).getHours();
-    if (hour % 3 === 0 && Math.abs(at - now) > 0.9 * HOUR && place(at, now) > 2 && place(at, now) < 98) labels.push(el('span', { style: { left: `${place(at, now)}%` } }, `${String(hour).padStart(2, '0')}:00`));
+    const hour = new Date(at).getHours(); const x = place(at, now);
+    if (x < 1 || x > 99) continue;
+    const labelled = hour % 3 === 0 && Math.abs(at - now) > 0.9 * HOUR;
+    ticks.push(el('span', { class: `tick ${labelled ? 'major' : ''}`, style: { left: `${x}%` } }, labelled ? `${String(hour).padStart(2, '0')}:00` : ''));
   }
-  return el('div', { class: 'axis' }, el('div', {}, labels, el('span', { class: 'now', style: { left: `${place(now, now)}%` } }, t('now'))));
+  return el('div', { class: 'axis' }, el('div', {}, ticks, el('span', { class: 'now', style: { left: `${place(now, now)}%` } }, t('now'))));
 }
 
 function taskRow(task) {
   const app = view.apps.find((a) => a.id === task.app);
   const why = task.running ? 'running' : task.why;
-  const text = why === 'quota' && task.resetsAt > Date.now() ? t('why.quotaAt', { time: t.time(task.resetsAt) }) : t(`why.${why}`);
+  const text = why === 'quota' && task.resetsAt > Date.now() ? t('why.quotaAt', { time: t.time(task.resetsAt) }) : t(`why.${why}`, { tool: view.switcher || 'Cockpit Tools' });
   const tone = ['accountDisabled', 'tooMany', 'unknownReset'].includes(why) ? 'bad' : ['running', 'ready', 'handled'].includes(why) ? 'good' : ['ask', 'assist', 'accountChanged', 'login'].includes(why) ? 'act' : '';
   const actions = [];
   if (!task.running && why !== 'accountDisabled' && why !== 'ignored') {
