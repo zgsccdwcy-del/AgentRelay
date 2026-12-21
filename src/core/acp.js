@@ -90,7 +90,7 @@ class AcpClient {
   initialize() {
     return this.request('initialize', {
       protocolVersion: 1,
-      clientInfo: { name: 'agent-relay', version: '1.0.0' },
+      clientInfo: { name: 'agent-relay', version: require('../../package.json').version },
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     });
   }

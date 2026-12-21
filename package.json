@@ -1,7 +1,7 @@
 {
     "name": "agent-relay",
     "productName": "AgentRelay",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "description": "Picks up coding-agent tasks that stopped at a usage limit: Codex, Claude, Antigravity and WorkBuddy.",
     "main": "src/main.js",
     "license": "MIT",

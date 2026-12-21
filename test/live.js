@@ -67,7 +67,7 @@ async function codex(port) {
 
 async function claude(port) {
   const config = path.join(root, 'claude'); fs.mkdirSync(config);
-  const env = { ...process.env, CLAUDE_CONFIG_DIR: config, ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, ANTHROPIC_API_KEY: 'sk-test-local', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_MAX_RETRIES: '0', LOCALAPPDATA: '', APPDATA: '' };
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE|ANTHROPIC|AWS_|GOOGLE_|AZURE_)/i.test(key))), CLAUDE_CONFIG_DIR: config, ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, ANTHROPIC_API_KEY: 'sk-test-local', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_MAX_RETRIES: '0', LOCALAPPDATA: '', APPDATA: '' };
   const adapter = new Claude({ home: os.homedir(), env });
   const command = adapter.command();
   if (!command) return console.log('SKIP Claude: no claude command');
@@ -75,7 +75,7 @@ async function claude(port) {
   fs.writeFileSync(path.join(config, 'settings.json'), JSON.stringify({ apiKeyHelper: 'echo sk-test-local' }));
   fs.writeFileSync(path.join(config, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, projects: { [work.replaceAll('\\', '/')]: { hasTrustDialogAccepted: true } } }));
   limited = true;
-  const child = { ...adapter.childEnv(), LOCALAPPDATA: process.env.LOCALAPPDATA, APPDATA: process.env.APPDATA };
+  const child = { ...adapter.childEnv(), DISABLE_AUTOUPDATER: '1', LOCALAPPDATA: process.env.LOCALAPPDATA, APPDATA: process.env.APPDATA };
   adapter.childEnv = () => child;
   await run(command, ['-p', 'hello'], { cwd: work, env: child, timeout: 90000 });
   // A headless run stands in for an interactive one, which needs a terminal.
@@ -90,8 +90,7 @@ async function claude(port) {
   await wait(3000);
   check('Claude: continued in the background', result.ok && seen.some((s) => s[0] === 'claude' && !s[1] && s[2]), JSON.stringify({ result, seen }));
   check('Claude: no longer listed', adapter.scan({ since: Date.now() - 3600_000 }).length === 0);
-  const jobs = await run(command, ['agents', '--json', '--all'], { env: child });
-  try { for (const job of JSON.parse(jobs.stdout)) await run(command, ['stop', job.id || job.sessionId], { env: child }); } catch { /* nothing left to stop */ }
+  // Jobs finish with the fake server's end_turn. Never enumerate or stop other jobs.
 }
 
 server.listen(0, '127.0.0.1', async () => {

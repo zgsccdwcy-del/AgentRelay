@@ -11,7 +11,8 @@ const { createAdapters } = require('../src/core/adapters');
     console.log(`\n${adapter.name}:`, app.installed ? 'installed' : 'not installed', app.running ? `running since ${new Date(app.startedAt).toLocaleString()}` : 'not running');
     if (!app.installed) continue;
     try {
-      console.log('  account known:', Boolean(adapter.account()), ' quota:', JSON.stringify(await adapter.quota()));
+      const quota = await adapter.quota();
+      console.log('  account known:', Boolean(adapter.account()), ' quota:', JSON.stringify(quota));
       const started = Date.now();
       const tasks = await adapter.scan({ since: Date.now() - hours * 3600_000, app });
       console.log(`  ${tasks.length} stopped task(s), scanned in ${Date.now() - started} ms`);

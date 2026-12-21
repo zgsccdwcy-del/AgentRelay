@@ -6,12 +6,13 @@ const { app, BrowserWindow } = require('electron');
 
 const out = path.resolve(process.argv.find((a) => a.startsWith('--out='))?.slice(6) || path.join(__dirname, '..', 'docs'));
 const suffix = process.argv.find((a) => a.startsWith('--suffix='))?.slice(9) || '';
-if (!process.argv.includes('--real')) process.argv.push('--demo');
+process.argv.push('--demo', '--capture');
+app.commandLine.appendSwitch('force-device-scale-factor', '1');
 require('../src/main.js');
 
 app.whenReady().then(async () => {
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  await wait(2500);
+  await wait(1300);
   const [window] = BrowserWindow.getAllWindows();
   window.webContents.on('console-message', (event) => console.log('console:', event.message));
   fs.mkdirSync(out, { recursive: true });

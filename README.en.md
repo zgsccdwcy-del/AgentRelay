@@ -30,6 +30,8 @@ Python and Node.js are not needed. The installer is not code-signed, so Windows 
 - **Continues tasks once quota is back.** At the reset time it sends a short message in the original conversation asking the agent to carry on without redoing finished work. You can change the message.
 - **Continues tasks cut off by an app restart** (Codex for now).
 - **Ask-first mode** if you would rather click "Continue now" yourself.
+- **Unlimited continuation.** Choose "Unlimited" under Settings → Continuation. Codex, Claude and Antigravity then continue the original task after you manually switch to a usable account, without the daily attempt cap. AgentRelay never switches accounts, sends one continuation per interruption, and still respects pause, quiet hours, excluded folders, disabled accounts and permission prompts. WorkBuddy still needs you to paste and send.
+- **Remaining quota.** Codex and Antigravity report theirs through their own programs. Claude's 5-hour and weekly usage needs "Show Claude quota" turned on in Settings (see below). WorkBuddy shows the credits spent today and over 7 days, and an estimated balance once you enter yours (see below).
 - **Notifications** when a task stops, continues or fails, and when quota runs low.
 - **Tray icon** with pause for 1 hour, 8 hours, or until you resume.
 - **Quiet hours**, for example no automatic continues at night.
@@ -38,6 +40,7 @@ Python and Node.js are not needed. The installer is not code-signed, so Windows 
 - **Permission requests go to you.** When Antigravity wants to run a command or edit a file while continuing, you decide. AgentRelay never approves for you.
 - **History and diagnostics.** Export diagnostics without accounts or conversation content when reporting a problem.
 - Chinese and English, light and dark appearance, start at sign-in.
+- The track can show 6, 18 or 36 hours. History has search and filters, and an individual task can be snoozed.
 
 ## How each app is continued
 
@@ -47,6 +50,22 @@ Python and Node.js are not needed. The installer is not code-signed, so Windows 
 | Claude | Automatic: `claude --bg --resume` continues the session in the background. No permission-skipping flags are ever passed. | The `claude` command (Claude Code) |
 | Antigravity | Automatic: loads the conversation through `agy acp` and sends the message. Asks you about permissions. | The `agy` command |
 | WorkBuddy | Assisted: opens the conversation with the message copied, you paste and send. WorkBuddy's command line only works with the desktop app's sign-in, and AgentRelay does not read its credentials. | WorkBuddy desktop app |
+
+### Claude's remaining quota
+
+Claude Code has no command that reports usage without touching its credentials, but it hands the 5-hour and weekly usage to its status line program. With "Show Claude quota" on, AgentRelay:
+
+- puts a small PowerShell script in `%APPDATA%\AgentRelay` and adds a `statusLine` entry to `~/.claude/settings.json` (backed up first as `settings.json.agentrelay-backup`);
+- makes Claude Code show "model | 5h 23% | 7d 41%" at the bottom, and saves those two numbers for AgentRelay.
+
+Turning it off removes the entry and leaves your other settings alone. A status line of your own is never replaced. Limits: only Pro, Max and Ultra plans get these numbers, and they update whenever you use Claude Code. An older reading says what time it is from, so the reset time in the limit message still decides when a task continues.
+
+### WorkBuddy's credits
+
+WorkBuddy keeps the credit balance on its servers, behind its sign-in, which AgentRelay never touches. It does record what each request cost in its local session files, matching its own usage list. So:
+
+- **Today and 7 days** are worked out from those records and are exact.
+- **About** is an estimate: enter the "available credits" from WorkBuddy's Settings, Plan and credits page once, and AgentRelay subtracts what was spent since. Buying credits, expiry and plan refreshes are not in the local records, so enter it again after those. Hover over the estimate to see when it was entered.
 
 Left alone: sub-agents, archived conversations, and sessions other programs started in the background (Codex `exec` sessions, Claude SDK sessions).
 
@@ -95,9 +114,9 @@ npm install
 npm start
 ```
 
-`npm start -- --demo` opens the window with sample data. `npm test` runs the tests, `npm run dist` builds the installer and the portable app into `dist`. `node test/live.js` runs the real Codex and Claude programs against a local fake API in throwaway profiles, so no account or quota is used.
+`npm start -- --demo` opens the window with sample data. `npm start -- --demo --self-test` checks the demo window automatically. `npm test` runs the tests, `npm run dist` builds the installer and the portable app into `dist`. `node test/live.js` runs the real Codex and Claude programs against a local fake API in throwaway profiles, so no account or quota is used.
 
-To release, bump the version in `package.json` and push a tag such as `v1.0.1`. GitHub Actions tests, builds and attaches the installers to the release.
+To release, bump the version in `package.json` and push a tag such as `v1.0.2`. GitHub Actions tests, builds and attaches the installers to the release. Release notes live under `docs/release-notes/`.
 
 ## License
 

@@ -36,10 +36,11 @@ test('Codex: finds limit and restart stops, skips everything else', () => {
 
 test('Codex: quota verdicts', () => {
   const window = (used) => ({ usedPercent: used, windowDurationMins: 300, resetsAt: 1 });
-  assert.equal(Codex.judge({ ordinaryUsageAllowed: null, rateLimits: { primary: window(10) } }).allowed, true);
+  assert.equal(Codex.judge({ ordinaryUsageAllowed: true, rateLimits: { primary: window(10) } }).allowed, true);
+  assert.equal(Codex.judge({ ordinaryUsageAllowed: null, rateLimits: { primary: window(10) } }).unknown, true);
   assert.equal(Codex.judge({ ordinaryUsageAllowed: null, rateLimits: { primary: window(100) } }).allowed, false);
   assert.equal(Codex.judge({ ordinaryUsageAllowed: false, rateLimits: { primary: window(10) } }).allowed, false);
-  assert.equal(Codex.judge({ ordinaryUsageAllowed: false, rateLimits: { primary: window(100), credits: { hasCredits: true } } }).allowed, true);
+  assert.equal(Codex.judge({ ordinaryUsageAllowed: false, rateLimits: { primary: window(100), credits: { hasCredits: true } } }).allowed, false);
 });
 
 test('Claude: reads the reset time, skips archived, finished and program-run sessions', () => {

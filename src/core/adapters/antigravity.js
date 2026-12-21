@@ -52,6 +52,8 @@ class Antigravity {
   }
 
   static classify(text, at) {
+    // "The stream was interrupted" also occurs on an idle conversation with no
+    // restart evidence. Never turn a transport error or cancellation into a restart.
     if (DISABLED.test(text)) return { reason: 'account' };
     if (!LIMITED.test(text)) return null;
     const left = parseDuration(/Resets? (?:in|after) (\w+)/i.exec(text)?.[1]);

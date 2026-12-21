@@ -3,12 +3,43 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { tailJsonl, readJson, fingerprint, run, findOnPath, listDirs, cleanTitle, nextClockTime } = require('../util');
 
+const STATUS_SCRIPT = 'agentrelay-claude-usage.ps1';
+// Run by Claude Code on every status line refresh, with the session's details as JSON on standard input.
+const STATUS_SOURCE = `# Written by AgentRelay. Shows Claude's plan usage in the status line and saves it for AgentRelay.
+# Turn "Show Claude quota" off in AgentRelay's settings to remove it again.
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::InputEncoding = [Text.Encoding]::UTF8
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$data = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$parts = @()
+if ($data.model.display_name) { $parts += $data.model.display_name }
+$limits = $data.rate_limits
+if ($data.model -or $limits) {
+  $file = Join-Path $PSScriptRoot 'claude-usage.json'
+  $saved = [ordered]@{ at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+  foreach ($key in @('five_hour', 'seven_day')) {
+    $w = $limits.$key
+    if ($null -ne $w.used_percentage) {
+      $saved[$key] = @{ used_percentage = $w.used_percentage; resets_at = $w.resets_at }
+    }
+  }
+  $tmp = "$file.$PID.tmp"
+  [IO.File]::WriteAllText($tmp, ($saved | ConvertTo-Json -Depth 5 -Compress))
+  Move-Item -Force -LiteralPath $tmp -Destination $file
+  if ($limits.five_hour) { $parts += ('5h {0:0}%' -f [double]$limits.five_hour.used_percentage) }
+  if ($limits.seven_day) { $parts += ('7d {0:0}%' -f [double]$limits.seven_day.used_percentage) }
+}
+$parts -join ' | '
+`;
+
 /** Claude Code, in the terminal or the desktop app. Continues with `claude --bg --resume`. */
 class Claude {
-  constructor({ home, env = process.env } = {}) {
+  constructor({ home, env = process.env, dataDir } = {}) {
     this.id = 'claude'; this.name = 'Claude'; this.mode = 'auto';
     this.processNames = ['claude.exe'];
-    this.env = env; this.home = home;
+    this.env = env; this.home = home; this.dataDir = dataDir;
+    this.usageFile = dataDir && path.join(dataDir, 'claude-usage.json');
+    this.statusScript = dataDir && path.join(dataDir, STATUS_SCRIPT);
     this.config = env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
     this.desktopRoots = [env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Claude-Data'), env.APPDATA].filter(Boolean);
   }
@@ -48,15 +79,23 @@ class Claude {
 
   scan({ since }) {
     const tasks = []; let desktop;
+    const clean = new Map();
     for (const project of listDirs(path.join(this.config, 'projects'))) {
       for (const name of fs.readdirSync(project)) {
+        if (!name.endsWith('.jsonl')) continue;
         const file = path.join(project, name);
-        if (!name.endsWith('.jsonl') || fs.statSync(file).mtimeMs < since) continue;
+        const stat = fs.statSync(file, { throwIfNoEntry: false });
+        if (!stat || stat.mtimeMs < since) continue;
+        // Remember only the file stamp of sessions without a stop. A candidate
+        // is always read again before sending, even with an unchanged timestamp.
+        const stamp = `${stat.mtimeMs}/${stat.size}`;
+        if (this.clean?.get(file) === stamp) { clean.set(file, stamp); continue; }
         const records = tailJsonl(file);
         const last = records.findLast((r) => (r.type === 'assistant' || r.type === 'user') && !r.isSidechain);
         const stop = last && Claude.classify(last);
         // "sdk" sessions were started by another program, which looks after them itself.
-        if (!stop || stop.at < since || /^sdk/.test(last.entrypoint || '')) continue;
+        if (!stop || !last.uuid || /^sdk/.test(last.entrypoint || '')) { clean.set(file, stamp); continue; }
+        if (stop.at < since) continue;
         desktop ??= this.desktopSessions(since);
         const id = last.sessionId || path.basename(name, '.jsonl');
         const meta = desktop.get(id);
@@ -66,12 +105,16 @@ class Claude {
           title: cleanTitle(meta?.title || named?.customTitle || named?.aiTitle || named?.summary, path.basename(last.cwd || id)) });
       }
     }
+    this.clean = clean;
     return tasks;
   }
 
   static classify(record) {
+    // A trailing user/tool message can also mean waiting for permission or a
+    // manual stop. We have no reliable restart flag in the desktop or CLI log.
     if (!record.isApiErrorMessage) return null;
     const at = Date.parse(record.timestamp);
+    if (!Number.isFinite(at)) return null;
     if (record.error === 'oauth_org_not_allowed') return { at, reason: 'account' };
     if (record.error === 'authentication_failed') return { at, reason: 'login' };
     if (record.error !== 'rate_limit') return null;
@@ -82,8 +125,83 @@ class Claude {
     return { at, reason: 'quota', resetsAt: clock ? nextClockTime(clock[1], clock[2] || 0, clock[3], clock[4], at) : null };
   }
 
-  /** Claude offers no quota read-out without its credentials, so the reset time decides. */
-  async quota() { return null; }
+  /**
+   * Claude has no quota read-out that leaves its credentials alone. Its status line is the one exception: Claude Code hands
+   * the status line command the plan usage (Pro, Max and Ultra). With the person's consent AgentRelay registers a small status
+   * line script that saves those numbers. The reading is only as fresh as the last Claude Code reply, so it is shown but never
+   * decides when to continue: the reset time Claude reports with the limit still does that.
+   */
+  async quota({ settings } = {}) {
+    if (settings && !settings.usage) return null;
+    const data = readJson(this.usageFile);
+    if (!Number.isFinite(data?.at)) return null;
+    const now = Date.now();
+    const windows = [['five_hour', 5], ['seven_day', 168]].map(([key, hours]) => {
+      const w = data[key]; const used = Number(w?.used_percentage);
+      if (!w || !Number.isFinite(used)) return null;
+      const resetsAt = Number(w.resets_at) * 1000 || null;
+      // A window that has reset since the reading starts again from nothing.
+      return { hours, used: resetsAt && resetsAt < now ? 0 : Math.min(100, Math.max(0, used)), resetsAt: resetsAt && resetsAt < now ? null : resetsAt };
+    }).filter(Boolean);
+    if (!windows.length) return null;
+    return { advisory: true, everyCheck: true, at: data.at, windows, allowed: windows.every((w) => w.used < 100) };
+  }
+
+  get settingsFile() { return path.join(this.config, 'settings.json'); }
+
+  get statusCommand() { return `powershell -NoProfile -ExecutionPolicy Bypass -File "${this.statusScript.replace(/\\/g, '/')}"`; }
+
+  /** 'ours', 'none', 'other' (someone else's status line, left alone) or 'broken' (settings that do not parse). */
+  statusLineState() {
+    if (!fs.existsSync(this.settingsFile)) return 'none';
+    let settings;
+    try { settings = JSON.parse(fs.readFileSync(this.settingsFile, 'utf8')); } catch { return 'broken'; }
+    const command = settings?.statusLine?.command;
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return 'broken';
+    if (!Object.hasOwn(settings, 'statusLine')) return 'none';
+    const line = settings.statusLine;
+    return this.statusScript && line?.type === 'command' && command === this.statusCommand &&
+      line.padding === 0 && Object.keys(line).length === 3 ? 'ours' : 'other';
+  }
+
+  /** Adds or removes AgentRelay's status line in Claude Code's settings. Never replaces one the person set up. */
+  setStatusLine(on) {
+    if (!this.dataDir) return { ok: false, error: 'claudeNoData' };
+    const state = this.statusLineState();
+    if (state === 'broken') return { ok: false, error: 'claudeSettingsBroken' };
+    if (on && state === 'other') return { ok: false, error: 'claudeStatusLineTaken' };
+    if (on) {
+      fs.mkdirSync(this.dataDir, { recursive: true });
+      fs.writeFileSync(this.statusScript, STATUS_SOURCE.replace(/\n/g, '\r\n'), 'utf8');
+    }
+    if (on && state === 'ours') return { ok: true };
+    if (!on && state !== 'ours') {
+      fs.rmSync(this.usageFile, { force: true });
+      return { ok: true };
+    }
+    const original = fs.existsSync(this.settingsFile) ? fs.readFileSync(this.settingsFile, 'utf8') : null;
+    const settings = JSON.parse(original ?? '{}');
+    const backup = `${this.settingsFile}.agentrelay-backup`;
+    if (this.statusLineState() !== state) return { ok: false, error: 'claudeWriteFailed' };
+    if (on) {
+      if (original !== null) fs.copyFileSync(this.settingsFile, backup);
+      settings.statusLine = { type: 'command', command: this.statusCommand, padding: 0 };
+    } else delete settings.statusLine;
+    fs.mkdirSync(this.config, { recursive: true });
+    // Restore original formatting only if no other field has changed meanwhile.
+    const restore = !on && JSON.stringify(readJson(backup)) === JSON.stringify(settings);
+    const tmp = `${this.settingsFile}.relay-${process.pid}.tmp`;
+    fs.writeFileSync(tmp, restore ? fs.readFileSync(backup) : `${JSON.stringify(settings, null, 2)}\n`, { flag: 'wx' });
+    try {
+      if ((fs.existsSync(this.settingsFile) ? fs.readFileSync(this.settingsFile, 'utf8') : null) !== original) return { ok: false, error: 'claudeWriteFailed' };
+      fs.renameSync(tmp, this.settingsFile);
+    } finally { fs.rmSync(tmp, { force: true }); }
+    if (!on) {
+      fs.rmSync(this.usageFile, { force: true });
+      fs.rmSync(this.statusScript, { force: true });
+    }
+    return { ok: true };
+  }
 
   command() {
     const local = path.join(this.home, '.local', 'bin', 'claude.exe');
