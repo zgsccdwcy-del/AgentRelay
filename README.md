@@ -55,12 +55,15 @@
 
 ### Claude 的剩余额度
 
-Claude Code 没有不碰登录凭据就能查额度的命令，但它会把 5 小时和本周的用量交给“状态栏”程序。在设置里打开“显示 Claude 额度”后，接力会：
+在 **设置 → 应用管理 → Claude** 打开 **显示 Claude 额度**。保持你平常使用桌面版或终端的方式即可。接力调用已登录的 Claude Code 内置 [`/usage` 命令](https://code.claude.com/docs/en/commands)，优先使用独立安装的程序，也会查找 Windows 桌面版自带的程序。这个查询关闭工具和会话保存，无需发送聊天消息或替换你自己的终端状态栏。
 
-- 在 `%APPDATA%\AgentRelay` 里放一个很小的 PowerShell 脚本，并在 `~/.claude/settings.json` 里加上 `statusLine` 一项（改之前先备份成 `settings.json.agentrelay-backup`）；
-- 让 Claude Code 底部显示“模型 | 5h 23% | 7d 41%”，同时把这两个数字存下来给接力看。
+- 跑道显示 5 小时和 7 天（所有模型）的**剩余**百分比。点 Claude 这一行或右键点击托盘图标选择 **Claude 套餐额度**，可查看用量、重置时间和来源。时间按电脑时区显示。
+- 约每 5 分钟自动更新，点详情中的 **刷新额度** 只查 Claude，不会触发续跑。查询失败时稍后重试，最多保留 30 分钟的上次读数。过了重置时间就隐藏原读数。
+- 数据对应 Claude Code 当前登录的套餐账号。最近桌面会话和命令行的账号标识不一致时会提示。服务未返回百分比时，可能只显示本机请求次数。请求次数不会被换算成套餐额度。
+- **在终端里也显示用量** 是独立的可选项。它会在 `%APPDATA%\AgentRelay` 写入 PowerShell 脚本，备份 Claude Code 的现有配置后注册 `statusLine`。已有的自定义状态栏不会被覆盖。关闭可撤销，原来启用过的状态栏可以继续使用。
+- 额度读数只用于显示和提示。接力仍根据中断时 Claude 报告的恢复时间决定何时继续。
 
-关掉这个选项，接力会删掉那一项，其余设置不动。如果你已经有自己的状态栏，接力不会覆盖它。限制：只有 Pro、Max、Ultra 订阅才有这些数字；数字在每次用 Claude Code 时更新，旧数字会标出是几点的数据，所以接力等待恢复时仍以错误信息里的恢复时间为准。
+![Claude 套餐额度详情（演示数据）](docs/claude-plan.png)
 
 ### WorkBuddy 的积分
 
@@ -143,6 +146,8 @@ npm run dist
 `npm run dist` 在 `dist` 文件夹里生成安装版和便携版。图标由 `python scripts/make-icons.py` 生成（需要 Pillow），README 里的截图由 `npx electron scripts/screenshots.js` 生成。
 
 `node test/live.js` 会在临时目录里用真正的 Codex 和 Claude 程序、配合本地假服务器，完整跑一遍“停下再接上”，不会用到你的账号和额度。
+
+单独检查 Claude 额度时，`npx electron scripts/screenshots.js --plan` 只生成演示截图。`npx electron test/claude-live.js --installed --cycle` 会读取本机登录的真实套餐，检查接力安装版在一个自动刷新周期内的显示，期间不扫描或继续任务。此项验证需安装相同版本的接力，并已登录 Claude Code。测试截图仅在另加 `--screenshot` 时写入本地 `dist` 目录。
 
 ## 发布新版本
 

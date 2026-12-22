@@ -60,6 +60,9 @@ app.whenReady().then(async () => {
   assert.equal(await count('.task'), 3);
   assert.equal(await count('.lane .warn'), 1);
   await shoot('track');
+  win.webContents.send('show-claude'); await wait(140);
+  assert.equal(await count('dialog[data-plan=true][open] .plan-detail'), 2);
+  await click('#detail .square');
   await click('#find-task');
   await set('#task-query', 'claude-1', 'input');
   assert.equal(await count('.task:not([hidden])'), 1);
@@ -70,6 +73,27 @@ app.whenReady().then(async () => {
   await click('#no-results button');
   await click('.forecast');
   assert.equal(await count('#detail[open] .window-detail'), 2);
+  assert.equal(await count('.plan-panel .meter'), 2);
+  await click('.refresh-plan');
+  assert.equal(await count('.refresh-plan:disabled'), 0);
+  await shoot('claude');
+  await run(`(() => {
+    const app = appOf('claude');
+    const q = app.quota;
+    app.quota = { ...q, windows: [{hours: 5, used: 32, resetsAt: Date.now() + 9000000}, {hours: 168, used: 46, resetsAt: Date.now() + 86400000}], stats: { dayRequests: 37, weekRequests: 268 } };
+    showClaude(app); app.quota = q;
+  })()`);
+  assert.equal(await count('.plan-panel .meter'), 2);
+  assert.equal(await count('.activity-counts'), 1);
+  assert.ok(await run("document.querySelector('.plan-detail b').textContent.includes('68%')"));
+  await shoot('plan');
+  await run(`showClaude({ ...appOf('claude'), quota: {at: Date.now(), windows: [], source: 'activity', stats: {dayRequests: 37, weekRequests: 268} } })`);
+  assert.equal(await count('.plan-panel .meter'), 0);
+  assert.equal(await count('.activity-counts'), 1);
+  await shoot('activity');
+  await run(`showClaude({ ...appOf('claude'), quota: {at: Date.now(), windows: [], source: 'noCli'} })`);
+  assert.equal(await count('.empty-plan'), 1);
+  await shoot('missing');
   await click('#detail .square');
   await click('.mode-chip');
   assert.equal(await count('.mode-card .segments button'), 3);
@@ -106,6 +130,14 @@ app.whenReady().then(async () => {
   await click('#app-workbuddy .primary');
   assert.equal(await run('view.settings.apps.workbuddy.balance'), 185.64);
   await click('#app-workbuddy .inline button.plain'); assert.equal(await run('view.settings.apps.workbuddy.balanceAt'), 0);
+  await click('#app-claude .field:last-child input[type=checkbox]');
+  assert.equal(await run('view.claudeLine'), false);
+  assert.equal(await run('view.settings.apps.claude.usage'), true);
+  await click('#app-claude .field:nth-last-child(2) input[type=checkbox]');
+  assert.equal(await run('view.settings.apps.claude.usage'), false);
+  await click('#app-claude .field:last-child input[type=checkbox]');
+  assert.equal(await run('view.settings.apps.claude.usage'), true);
+  assert.equal(await run('view.claudeLine'), false);
   await click('aside button', 2); await set('input[step="0.01"]', '25.25');
   assert.equal(await run('view.settings.creditAlertBelow'), 25.25); await shoot('alerts');
   await click('aside button', 3); await click('.revert button');
@@ -137,6 +169,14 @@ app.whenReady().then(async () => {
   await click('aside button',1); await shoot('narrow-apps');
   await click('aside button',2); await shoot('narrow-alerts');
   await click('.tab'); await shoot('narrow');
+  await run(`(() => {
+    const sample = structuredClone(view);
+    sample.settings.apps.claude.usage = true;
+    sample.apps[1].quota = { source: 'activity', windows: [], at: Date.now(), stats: { dayRequests: 81, weekRequests: 568 } };
+    render(sample);
+  })()`);
+  await shoot('narrow-activity');
+  await run("window.relay.view().then(s => render(s))");
   await run("document.querySelector('#page').scrollTop=500"); await shoot('narrow-queue');
   await click('.task .primary'); assert.equal(await count('.task'),2);
   await click('.queue-head .segments button',2); assert.equal(await count('.task'),2);

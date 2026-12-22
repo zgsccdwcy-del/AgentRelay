@@ -66,15 +66,21 @@ test('Claude status line script: saves the usage and prints a status line', { sk
   });
 });
 
-test('Claude quota: a window that reset since the reading counts as unused', async () => {
+test('Claude quota: a window that reset is unknown until a new reading', async () => {
   const { data, claude } = setup({});
   fs.mkdirSync(data, { recursive: true });
   const past = Math.floor(Date.now() / 1000) - 60;
-  fs.writeFileSync(path.join(data, 'claude-usage.json'), JSON.stringify({ at: Date.now() - 3 * 3600_000, five_hour: { used_percentage: 100, resets_at: past }, seven_day: { used_percentage: 70, resets_at: past + 5 * 86400 } }));
+  fs.writeFileSync(path.join(data, 'claude-usage.json'), JSON.stringify({ at: Date.now() - 15 * 60_000, five_hour: { used_percentage: 100, resets_at: past }, seven_day: { used_percentage: 70, resets_at: past + 5 * 86400 } }));
   const quota = await claude.quota();
-  assert.deepEqual(quota.windows.map((w) => w.used), [0, 70]);
+  assert.deepEqual(quota.windows.map((w) => [w.hours, w.used]), [[168, 70]]);
   assert.equal(quota.allowed, true);
   assert.equal(await new Claude({ home: os.tmpdir(), env: {}, dataDir: path.join(os.tmpdir(), 'nothing-here') }).quota(), null);
+});
+
+test('Claude Desktop activity fallback parses the official /usage local command', () => {
+  const text = 'Last 24h · 137 requests · 5 sessions\nLast 7d · 1,589 requests · 26 sessions';
+  assert.deepEqual(Claude.parseActivity(text), { dayRequests: 137, weekRequests: 1589 });
+  assert.equal(Claude.parseActivity('Usage unavailable'), null);
 });
 
 test('engine: a saved Claude reading never holds a task back, the reported reset time decides', () => {

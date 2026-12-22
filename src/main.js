@@ -21,9 +21,10 @@ app.setAppUserModelId('io.github.agentrelay.app');
 
 let window; let tray; let store; let engine; let t; let quitting = false;
 const permissions = new Map();
+let claudeLine = false;
 
 if (!demo && !app.requestSingleInstanceLock()) app.quit(); else app.whenReady().then(start);
-app.on('second-instance', () => showWindow());
+app.on('second-instance', (_event, args) => { if (args.includes('--show-claude')) showClaudePlan(); else showWindow(); });
 app.on('window-all-closed', () => {});
 app.on('activate', () => showWindow());
 
@@ -35,13 +36,9 @@ function start() {
     adapters: createAdapters({ home: os.homedir(), dataDir: app.getPath('userData'), openUrl: (url) => shell.openExternal(url), copy: (text) => clipboard.writeText(text) }),
     defaultMessage: () => t('defaultMessage'),
   });
-  // Rewrites the status line script, so an update of AgentRelay also updates it.
-  if (!demo && store.settings.apps.claude.usage) {
-    try {
-      if (claudeAdapter().statusLineState() === 'ours') claudeAdapter().setStatusLine(true);
-      else store.updateSettings({ apps: { claude: { usage: false } } });
-    } catch (error) { console.error(error); }
-  }
+  // 1.0.2 tied quota display to the terminal status line. Preserve existing
+  // installations without changing Claude's settings when the app starts.
+  claudeLine = demo || (store.settings.apps.claude.usage && claudeAdapter().statusLineState() === 'ours');
   engine.on('change', () => { push(); updateTray(); });
   engine.on('event', notify);
   if (process.argv.includes('--startup-check')) {
@@ -51,7 +48,8 @@ function start() {
       engine.off('change', report);
       // Local verification only. No account, path, balance, titles or message text.
       console.log('AgentRelay started', JSON.stringify({ version, mode: store.settings.mode, demo,
-        apps: snapshot.apps.map((a) => ({ id: a.id, watching: a.on && a.installed, error: Boolean(a.error), quota: Boolean(a.quota) })),
+        apps: snapshot.apps.map((a) => ({ id: a.id, watching: a.on && a.installed, error: Boolean(a.error),
+          quota: Boolean(a.quota), source: a.quota?.source, periods: a.quota?.windows?.map((w) => w.hours) })),
         historyCount: snapshot.history.length, paused: snapshot.pausedUntil > Date.now() }));
     };
     engine.on('change', report);
@@ -63,7 +61,8 @@ function start() {
   }
   updateTray();
   engine.start();
-  if (!hidden) showWindow();
+  if (process.argv.includes('--show-claude')) showClaudePlan();
+  else if (!hidden) showWindow();
 }
 
 const claudeAdapter = () => engine.adapters.find((a) => a.id === 'claude');
@@ -73,6 +72,14 @@ function applySettings() {
   t = translator(settings.language, app.getLocale());
   nativeTheme.themeSource = settings.theme;
   if (!demo && app.isPackaged) app.setLoginItemSettings({ openAtLogin: settings.launchAtLogin, path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: ['--hidden'] });
+}
+
+function showClaudePlan() {
+  const opening = !window;
+  showWindow();
+  const show = () => { if (window && !window.isDestroyed()) window.webContents.send('show-claude'); };
+  if (opening || window.webContents.isLoadingMainFrame()) window.webContents.once('did-finish-load', show);
+  else show();
 }
 
 function showWindow() {
@@ -110,7 +117,7 @@ function showWindow() {
 }
 
 function view() {
-  return { ...engine.snapshot(), demo, settings: store.settings, locale: app.getLocale(), version, defaultMessage: t('defaultMessage'),
+  return { ...engine.snapshot(), demo, claudeLine, settings: store.settings, locale: app.getLocale(), version, defaultMessage: t('defaultMessage'),
     permissions: [...permissions.values()].map(({ resolve, ...rest }) => rest) };
 }
 
@@ -122,13 +129,16 @@ function updateTray() {
   const waiting = apps.flatMap((a) => a.tasks).filter((task) => !task.running && (task.action === 'wait' || ['failed', 'accountDisabled', 'tooMany'].includes(task.why))).length;
   const paused = pausedUntil > Date.now();
   const text = paused ? t('pausedManual') : waiting ? t('waitingN', { n: waiting }) : t('allMoving');
-  const key = JSON.stringify([text, paused, t.lang, store.settings.mode]);
+  const enablePlan = store.settings.apps.claude.on && store.settings.apps.claude.usage;
+  const key = JSON.stringify([text, paused, t.lang, store.settings.mode, enablePlan]);
   if (updateTray.key === key) return;
   updateTray.key = key;
   tray.setToolTip(t('trayTip', { text }));
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: text, enabled: false }, { label: t(({ auto: 'modeAuto', ask: 'modeAsk', continuous: 'modeContinuous' })[store.settings.mode]), enabled: false }, { type: 'separator' },
-    { label: t('trayOpen'), click: showWindow }, { label: t('refresh'), click: () => engine.check({ forceQuota: true }) },
+    { label: t('trayOpen'), click: showWindow },
+    ...(enablePlan ? [{ label: t('claudePlan'), click: showClaudePlan }] : []),
+    { label: t('refresh'), click: () => engine.check({ forceQuota: true }) },
     ...(paused ? [{ label: t('unpause'), click: () => engine.pause(0) }]
       : [{ label: t('pause'), submenu: [[60, 'pause1'], [480, 'pause8'], [5_256_000, 'pauseOn']].map(([minutes, key]) => ({ label: t(key), click: () => engine.pause(minutes) })) }]),
     { type: 'separator' }, { label: t('trayQuit'), click: quit },
@@ -170,6 +180,19 @@ function registerIpc() {
   });
   handle('view', () => view());
   handle('check', () => engine.check({ forceQuota: true }));
+  handle('refreshClaude', () => demo ? true : engine.refreshClaude());
+  handle('claudeLine', (on) => {
+    if (typeof on !== 'boolean' || (on && !store.settings.apps.claude.usage)) return { error: 'claudeWriteFailed' };
+    try {
+      if (!demo) {
+        const result = claudeAdapter().setStatusLine(on);
+        if (result.error) return result;
+      }
+      claudeLine = on;
+      push();
+      return { ok: true };
+    } catch { return { error: 'claudeWriteFailed' }; }
+  });
   handle('pause', (minutes) => engine.pause(Number(minutes) || 0));
   handle('resume', (id, key) => engine.resumeNow(String(id), String(key)));
   handle('open', (id, key) => engine.open(String(id), String(key)));
@@ -183,10 +206,16 @@ function registerIpc() {
     const before = store.settings.apps.claude.usage;
     store.updateSettings(patch || {});
     let error = null;
-    if (!demo && (store.settings.apps.claude.usage !== before || (undo && !store.settings.apps.claude.usage))) {
-      // Changing Claude Code's own settings can fail, for example when the person has a status line of their own.
-      try { error = claudeAdapter().setStatusLine(store.settings.apps.claude.usage).error || null; } catch (e) { error = 'claudeWriteFailed'; console.error(e); }
+    if (!store.settings.apps.claude.usage && (undo || before && claudeLine)) {
+      try {
+        if (!demo) error = claudeAdapter().setStatusLine(false).error || null;
+        if (!error) claudeLine = false;
+      } catch { error = 'claudeWriteFailed'; }
       if (error) store.updateSettings({ apps: { claude: { usage: before } } });
+    }
+    if (!demo && (!store.settings.apps.claude.on || !store.settings.apps.claude.usage)) {
+      claudeAdapter().usage.clear();
+      engine.apps.get('claude').quota = null;
     }
     applySettings(); updateTray(); push(); engine.check({ forceQuota: Boolean(patch?.mode || patch?.apps || patch?.notify || patch?.alertAt) });
     return error ? { error } : null;

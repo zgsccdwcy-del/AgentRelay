@@ -133,6 +133,7 @@ class Engine extends EventEmitter {
       const prevStart = view.startedAt;
       Object.assign(view, adapter.detect(processes));
       if (!view.on || !view.installed) {
+        if (adapter.id === 'claude') adapter.usage?.clear();
         Object.assign(view, { tasks: [], quota: null, error: null, blocked: false, quotaFailed: false, checkedQuota: 0 });
         return;
       }
@@ -157,14 +158,16 @@ class Engine extends EventEmitter {
       const follow = settings.mode === 'continuous' && adapter.accountWithQuota && view.running &&
         open.some((task) => task.reason !== 'account' && !(state.deferred[task.key] > now)) &&
         now - (view.checkedAccount || last) >= Math.max(5000, settings.intervalSeconds * 1000);
-      const refresh = force || prevStart !== view.startedAt || unseenLimit || resetDue || stale || newBalance || adapter.id === 'claude' || view.quota?.everyCheck;
+      const refresh = force || prevStart !== view.startedAt || unseenLimit || resetDue || stale || newBalance || view.quota?.everyCheck;
       if (refresh || follow) {
         let quota = null;
         try {
           // Only poll the local identity during a known empty window. A changed
           // identity, manual refresh, new limit or scheduled quota lookup reads both.
           const identityOnlyIfSame = Boolean(!refresh && follow && view.quota && !view.quota.allowed && !view.quota.unknown);
-          quota = await adapter.quota({ settings: settings.apps[adapter.id], identityOnlyIfSame });
+          const accounts = state.accounts[adapter.id] || [];
+          quota = await adapter.quota({ settings: settings.apps[adapter.id], identityOnlyIfSame, force,
+            accountSince: accounts.length > 1 ? accounts.at(-1).since : 0 });
         } catch { /* mark a retained reading as stale below */ }
         if (this.stopped || this.store.settings !== settings) return;
         if (adapter.accountWithQuota) {
@@ -258,7 +261,7 @@ class Engine extends EventEmitter {
 
   #alertQuota(view) {
     const { settings, state } = this.store;
-    if (!settings.notify.quota || view.quotaFailed) return;
+    if (!settings.notify.quota || view.quotaFailed || view.quota?.stale || view.quota?.desktopMismatch) return;
     const c = view.quota?.credits;
     if (view.id === 'workbuddy' && c?.balanceAt && settings.creditAlertBelow > 0 &&
         c.balance < settings.creditAlertBelow && state.creditAlertAt !== c.balanceAt) {
@@ -335,6 +338,23 @@ class Engine extends EventEmitter {
     }
     this.emit('change');
     return result;
+  }
+
+  /** A quota refresh in the detail view must never resume or open a task. */
+  async refreshClaude() {
+    const adapter = this.adapters.find((a) => a.id === 'claude');
+    const view = this.apps.get('claude');
+    const settings = this.store.settings.apps.claude;
+    if (!adapter || !view?.installed || !settings.on || !settings.usage || this.stopped) return false;
+    const accounts = this.store.state.accounts.claude || [];
+    const quota = await adapter.quota({ settings, force: true, accountSince: accounts.length > 1 ? accounts.at(-1).since : 0 });
+    const current = this.store.settings.apps.claude;
+    if (this.stopped || !current.usage || !current.on) return false;
+    view.quota = quota;
+    view.checkedQuota = Date.now();
+    this.#alertQuota(view);
+    this.emit('change');
+    return Boolean(quota?.windows.length && !quota.stale);
   }
 
   find(app, key) {

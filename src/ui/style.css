@@ -313,3 +313,29 @@ dialog pre {font:13px/1.6 Consolas,monospace;background:var(--bg);border-radius:
   .task .task-state {font-size:11.5px}
 }
 @media (prefers-reduced-motion:reduce) {* {animation:none!important;transition:none!important}}
+
+/* Claude plan and local activity are separate measures. */
+.plan-asof {font-size:11px; margin-top:2px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden}
+.plan-source,.plan-source span,.plan-line,.plan-line span,.activity-counts {display:flex;align-items:center;gap:7px}
+.plan-source,.plan-line,.activity-counts {justify-content:space-between}
+.plan-source,.plan-line,.activity-counts,.plan-feedback {color:var(--soft);font-size:12.5px}
+.plan-source {margin:2px 0 16px}
+.plan-source>span {color:var(--ink);font-weight:600}
+.plan-panel {padding:0 18px;border:1px solid var(--line);background:var(--future);border-radius:13px;margin:14px 0}
+.plan-detail {padding:16px 0;align-items:center;row-gap:9px;font-size:14px}
+.plan-detail:first-child {border:0}
+.plan-detail .meter,.plan-line {grid-column:1/-1}
+.plan-detail .meter {height:8px;background:var(--rail)}
+.plan-detail b {font-size:18px;color:var(--green);letter-spacing:-.35px}
+.plan-detail.low b {color:var(--red)}
+.plan-detail .plan-line {gap:10px;flex-wrap:wrap}
+.activity-counts {margin:16px 0;gap:12px;flex-wrap:wrap}
+.activity-counts strong {margin-right:auto;color:var(--ink)}
+.activity-counts b {color:var(--ink)}
+.empty-plan {padding:20px 16px}
+.empty-plan strong {margin-left:8px}
+.empty-plan .icon {color:var(--soft)}
+dialog[data-plan=true] .notice {color:var(--amber);margin:12px 0 0;align-items:flex-start}
+dialog[data-plan=true] .notice .icon {margin-top:3px}
+dialog[data-plan=true] .row {gap:6px}
+dialog[data-plan=true] .button:not(.square) {padding-inline:10px}

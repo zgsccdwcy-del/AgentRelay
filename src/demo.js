@@ -24,7 +24,7 @@ exports.engine = (store) => {
   const apps = [
     { id: 'codex', name: 'Codex', mode: 'auto', on: true, installed: true, running: true, quota: { allowed: false, windows: [{ hours: 5, used: 100, resetsAt: now + 1.6 * HOUR }, { hours: 168, used: 41, resetsAt: now + 70 * HOUR }] },
       tasks: [task('codex', 1, say('制作城市宣传片的分镜', 'Storyboard the city promo'), 1.2, { why: 'quota', resetsAt: now + 1.6 * HOUR }), task('codex', 2, say('修复登录页的跳转', 'Fix the login redirect'), 8, { action: 'none', why: 'handled' })] },
-    { id: 'claude', name: 'Claude', mode: 'auto', on: true, installed: true, running: true, quota: { advisory: true, at: now - 0.2 * HOUR, allowed: false, windows: [{ hours: 5, used: 100, resetsAt: now + 0.7 * HOUR }, { hours: 168, used: 58, resetsAt: now + 96 * HOUR }] }, tasks: [task('claude', 1, say('整理项目文档的目录', 'Tidy the docs index'), 3.4, { why: 'quota', resetsAt: now + 0.7 * HOUR })] },
+    { id: 'claude', name: 'Claude', mode: 'auto', on: true, installed: true, running: true, quota: { source: 'usage', advisory: true, at: now - 2 * 60_000, allowed: false, windows: [{ hours: 5, used: 100, resetsAt: now + 0.7 * HOUR }, { hours: 168, used: 58, resetsAt: now + 96 * HOUR }] }, tasks: [task('claude', 1, say('整理项目文档的目录', 'Tidy the docs index'), 3.4, { why: 'quota', resetsAt: now + 0.7 * HOUR })] },
     { id: 'antigravity', name: 'Antigravity', mode: 'auto', on: true, installed: true, running: false, quota: { allowed: true, windows: [{ group: 'Gemini Models', hours: 5, used: 22 }, { group: 'Gemini Models', hours: 168, used: 64 }] }, tasks: [] },
     { id: 'workbuddy', name: 'WorkBuddy', mode: 'assist', on: true, installed: true, running: true,
       quota: { advisory: true, allowed: true, windows: [], at: now, credits: { today: 18.6, week: 312.4, balance: 1215.96, balanceSet: 1234.56, balanceAt: now - 26 * HOUR } }, tasks: [task('workbuddy', 1, say('写本周进展小结', "Summarise this week's progress"), 5, { why: 'assist', resetsAt: now - 0.4 * HOUR })] },
@@ -43,7 +43,15 @@ exports.engine = (store) => {
     const current = apps.map((a) => {
       const { on, balanceAt, balance, usage } = store.settings.apps[a.id];
       const app = { ...a, on, tasks: on && a.installed ? a.tasks : [] };
-      if (a.id === 'claude' && !usage) app.quota = null;
+      if (a.id === 'claude') {
+        if (!usage) app.quota = null;
+        else if (process.argv.includes('--activity')) app.quota = { source: 'activity', advisory: true, at: now, windows: [], stats: { dayRequests: 37, weekRequests: 268 } };
+        else if (process.argv.includes('--plan')) {
+          app.quota = { source: 'usage', advisory: true, at: now, allowed: true, stats: { dayRequests: 37, weekRequests: 268 },
+            windows: [{ hours: 5, used: 32, resetsAt: now + 2.5 * HOUR }, { hours: 168, used: 46, resetsAt: now + 31 * HOUR }] };
+          app.tasks = [];
+        }
+      }
       if (a.id === 'workbuddy') {
         const c = a.quota.credits;
         app.quota = { ...a.quota, credits: { ...c, balanceSet: balance, balanceAt,

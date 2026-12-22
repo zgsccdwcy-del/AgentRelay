@@ -60,6 +60,7 @@ function historyFor(id, title = '') {
 }
 function dialog(title, content, footer = []) {
   const d = $('detail');
+  delete d.dataset.plan;
   const close = button(icon('x', 18), () => d.close(), 'plain square');
   close.setAttribute('aria-label', t('close'));
   d.setAttribute('aria-label', title);
@@ -109,6 +110,12 @@ function render(next, force = false) {
     }
     page.scrollTop = rebuild ? 0 : scroll;
   } else if (tab === 'History' && JSON.stringify(prev?.history) !== JSON.stringify(view.history)) renderLog();
+  if ($('detail').open && $('detail').dataset.plan === 'true' && !planBusy) {
+    const before = prev?.apps.find((a) => a.id === 'claude')?.quota;
+    const app = appOf('claude');
+    if (!app?.on || !view.settings.apps.claude.usage) $('detail').close();
+    else if (JSON.stringify(before) !== JSON.stringify(app.quota) || (!prev?.checkedAt && view.checkedAt)) showClaude(app);
+  }
   renderPermission();
 }
 function pauseMenu() {
@@ -338,10 +345,103 @@ function creditRows({ credits: c }) {
   ];
 }
 
+function claudePeriods(q) {
+  return [5, 168].map((hours) => q?.windows?.find((w) => w.hours === hours && (!w.resetsAt || w.resetsAt > Date.now())));
+}
+function percent(n) { return Math.round(n * 10) / 10; }
+function resetDate(at) {
+  if (!at) return t('noReset');
+  const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+  const day = new Date(at).toDateString();
+  const when = day === new Date().toDateString() ? t('today') + ' ' + clock(at) :
+    day === tomorrow.toDateString() ? t('claudeTomorrow') + ' ' + clock(at) : t.time(at);
+  return t('claudeReset', { time: when });
+}
+function planMeter(w) {
+  const left = percent(100 - w.used);
+  return el('span', { class: 'meter', role: 'meter', 'aria-label': t('claudeRemaining', { n: left }),
+    'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(left) },
+  el('i', { style: { width: left + '%' } }));
+}
+function claudeLane(q) {
+  const periods = claudePeriods(q);
+  if (!periods.some(Boolean)) {
+    if (!q.stats) return el('span', { class: 'quota-note' }, t(q.source === 'noCli' ? 'claudeMissing' : 'claudeNoData'));
+    return [el('span', { class: 'quota-note' }, t('claudeActivity')),
+      ...['dayRequests', 'weekRequests'].map((k, i) => el('span', { class: 'quota-row credit' },
+        el('span', {}, t(i ? 'claudeActivity7d' : 'claudeActivity24')), el('b', {}, q.stats[k] != null ? credits(q.stats[k]) : '—')))];
+  }
+  return [...periods.map((w, i) => el('span', {
+    class: 'quota-row plan-row' + (w?.used >= view.settings.alertAt ? ' low' : ''),
+    title: w ? t('claudeUsed', { n: percent(w.used) }) + ' · ' + resetDate(w.resetsAt) : t('claudePartial'),
+  }, el('span', {}, i ? t('claudeSevenDays') : t.window(5)),
+  w ? planMeter(w) : el('span'), el('b', {}, w ? percent(100 - w.used) + '%' : '—'))),
+  el('span', { class: 'quota-note plan-asof' + (q.stale || q.desktopMismatch ? ' warn' : '') },
+    q.desktopMismatch ? t('claudeMismatch') : q.stale ? t('claudeStale') + ' · ' + t.time(q.at) : t('claudeFresh', { time: t.time(q.at) }))];
+}
+
+let planBusy = false;
+function showClaude(app, hint) {
+  const q = app.quota || (view.checkedAt && !app.installed ? { source: 'noCli', windows: [] } : null);
+  const periods = claudePeriods(q);
+  const hasQuota = periods.some(Boolean);
+  const body = [];
+  if (q?.at && (hasQuota || q.stats)) {
+    body.push(el('div', { class: 'plan-source' },
+      el('span', {}, badge(app, true), t(q.source === 'statusLine' ? 'claudeStatusSource' : 'claudeSource')),
+      el('time', {}, t('claudeFresh', { time: t.time(q.at) }))));
+  }
+  if (q?.desktopMismatch) body.push(el('p', { class: 'notice' }, icon('circleAlert'), t('claudeMismatchHint')));
+  if (q?.stale) body.push(el('p', { class: 'notice' }, icon('clock'), t('claudeStaleHint')));
+  if (app.error) body.push(el('p', { class: 'warn' }, t('readError', { error: app.error })));
+  if (hasQuota) {
+    body.push(el('div', { class: 'plan-panel' }, periods.map((w, i) => {
+      const label = i ? t('claudeWeek') : t.window(5);
+      return el('div', { class: 'window-detail plan-detail' + (w?.used >= view.settings.alertAt ? ' low' : '') },
+        el('strong', {}, label), el('b', {}, w ? t('claudeRemaining', { n: percent(100 - w.used) }) : '—'),
+        w ? planMeter(w) : null, w ? el('div', { class: 'plan-line' },
+          el('span', {}, t('claudeUsed', { n: percent(w.used) })), el('span', {}, icon('clock', 13), resetDate(w.resetsAt)))
+          : el('small', {}, t('claudePartial')));
+    })));
+  } else if (q?.stats) {
+    body.push(el('p', { class: 'notice' }, icon('circleAlert'), t('claudeActivityHint')));
+  } else {
+    const missing = q?.source === 'noCli';
+    body.push(el('div', { class: 'plan-panel empty-plan' }, icon('circleDashed', 24),
+      el('strong', {}, t(!q && !app.checkedQuota ? 'claudeUsageWaiting' : missing ? 'claudeMissing' : 'claudeNoData')),
+      el('p', {}, t(missing ? 'claudeMissingHint' : 'claudeNoDataHint'))));
+  }
+  if (q?.stats) {
+    const requests = (k) => q.stats[k] == null ? '—' : credits(q.stats[k]);
+    body.push(el('div', { class: 'activity-counts' }, el('strong', {}, t('claudeActivity')),
+      el('span', {}, t('claudeActivity24'), ' ', el('b', {}, requests('dayRequests'))),
+      el('span', {}, t('claudeActivity7d'), ' ', el('b', {}, requests('weekRequests')))));
+  }
+  body.push(el('p', { role: 'status', class: 'plan-feedback' }, hint || t('claudeRefreshInfo')));
+  const refresh = btn('refresh', planBusy ? 'checking' : 'claudeRefresh', async () => {
+    if (planBusy) return;
+    planBusy = true;
+    refresh.classList.add('spin'); refresh.disabled = true;
+    refresh.replaceChildren(icon('refresh'), t('checking'));
+    let ok = false;
+    try { ok = await relay.refreshClaude(); } catch { /* no fresh report */ }
+    planBusy = false;
+    if ($('detail').open && $('detail').dataset.plan === 'true') {
+      showClaude(appOf('claude'), t(ok ? 'updated' : 'claudeRefreshFailed'));
+      $('detail').querySelector('.refresh-plan')?.focus({ preventScroll: true });
+    }
+  }, 'primary refresh-plan' + (planBusy ? ' spin' : ''));
+  refresh.disabled = planBusy;
+  dialog(t('claudePlan'), body, [btn('History', 'viewEvents', () => historyFor('claude')), btn('Settings', 'appSettings', () => settingsFor('claude')), refresh]);
+  $('detail').dataset.plan = 'true';
+}
+$('detail').addEventListener('close', () => { if (!$('detail').open) delete $('detail').dataset.plan; });
+
 function quota(app) {
   if (app.quota?.credits) return creditRows(app.quota);
+  if (app.id === 'claude' && app.quota && view.settings.apps.claude.usage) return claudeLane(app.quota);
   if (!app.quota) {
-    const note = app.id === 'claude' ? (view.settings.apps.claude.usage ? 'claudeUsageWaiting' : 'claudeUsageOff') : app.id === 'workbuddy' ? 'creditSave' : app.id === 'codex' && !app.running ? 'notReady' : app.quotaFailed ? 'offline' : 'quotaPending';
+    const note = app.id === 'claude' ? (view.settings.apps.claude.usage ? app.checkedQuota ? 'claudeNoData' : 'claudeUsageWaiting' : 'claudeUsageOff') : app.id === 'workbuddy' ? 'creditSave' : app.id === 'codex' && !app.running ? 'notReady' : app.quotaFailed ? 'offline' : 'quotaPending';
     return el('span', { class: 'quota-note' }, t(note));
   }
   // Several model groups can share a window length; the tightest one matters.
@@ -379,6 +479,7 @@ function showEvents(app, items) {
   [button(t('viewEvents'), () => historyFor(app.id, items.length === 1 && items[0].kind !== 'reset' ? items[0].title : ''))]);
 }
 function showApp(app) {
+  if (app.id === 'claude' && app.on && app.installed && view.settings.apps.claude.usage) return showClaude(app);
   const q = app.on && app.installed && app.quota;
   const c = q?.credits;
   const body = [el('p', {}, t('app.' + app.id))];
@@ -586,7 +687,18 @@ function settingsPage() {
       field([badge(a, true), a.name], check(s.apps[a.id].on, (on) => ({ apps: { [a.id]: { on } } })), { hint: t('app.' + a.id) }),
       a.mode === 'assist' ? null : s.mode === 'continuous' ? el('p', { class: 'managed' }, icon('infinity'), t('inherited')) :
         field(t('acrossAccounts'), check(s.apps[a.id].acrossAccounts, (acrossAccounts) => ({ apps: { [a.id]: { acrossAccounts } } })), { sub: true, hint: t('acrossHint') }),
-      a.id === 'claude' ? field(t('claudeUsage'), check(s.apps.claude.usage, (usage) => ({ apps: { claude: { usage } } })), { sub: true, hint: t('claudeUsageHint') }) : null,
+      a.id === 'claude' ? field(t('claudeUsage'), el('input', { type: 'checkbox', checked: s.apps.claude.usage,
+        onchange: (e) => save({ apps: { claude: { usage: e.target.checked } } }, true) }), { sub: true, hint: t('claudeUsageHint') }) : null,
+      a.id === 'claude' && s.apps.claude.usage ? field(t('claudeLine'), el('input', { type: 'checkbox', checked: view.claudeLine,
+        onchange: async (e) => {
+          const input = e.target; input.disabled = true;
+          try {
+            const result = await relay.claudeLine(input.checked);
+            if (result?.error) { input.checked = !input.checked; toast(t.error(result.error)); }
+            else toast(t('saved'));
+          } catch { input.checked = !input.checked; toast(t.error('unexpected')); }
+          finally { input.disabled = false; }
+        } }), { sub: true, hint: t('claudeLineHint') }) : null,
       a.id === 'workbuddy' ? field(t('creditBalance'), balanceInput(s.apps.workbuddy), { tall: true, hint: t('creditBalanceHint') }) : null)),
     alerts: () => [
       fields(...['stopped', 'ready', 'resumed', 'failed', 'quota'].map((key) => field(t('n' + key[0].toUpperCase() + key.slice(1)), check(s.notify[key], (on) => ({ notify: { [key]: on } }))))),
@@ -621,6 +733,14 @@ function renderPermission() {
   if (!dialog.open) dialog.showModal();
 }
 
+relay.onClaude(async () => {
+  const current = await relay.view();
+  render(current);
+  if ($('permission').open) return;
+  const app = appOf('claude');
+  if (app && view.settings.apps.claude.on && view.settings.apps.claude.usage) showClaude(app);
+  else settingsFor('claude');
+});
 relay.onView(render);
 relay.view().then(render);
 setInterval(() => {

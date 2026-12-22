@@ -53,12 +53,15 @@ Python and Node.js are not needed. The installer is not code-signed, so Windows 
 
 ### Claude's remaining quota
 
-Claude Code has no command that reports usage without touching its credentials, but it hands the 5-hour and weekly usage to its status line program. With "Show Claude quota" on, AgentRelay:
+Enable **Show Claude quota** under **Settings → Apps to watch → Claude**. AgentRelay uses the signed-in Claude Code [`/usage` command](https://code.claude.com/docs/en/commands). It checks for a standalone installation and the Windows Desktop bundle. You can continue working in Desktop. This query disables tools and session persistence and does not require a user prompt or a custom status line.
 
-- puts a small PowerShell script in `%APPDATA%\AgentRelay` and adds a `statusLine` entry to `~/.claude/settings.json` (backed up first as `settings.json.agentrelay-backup`);
-- makes Claude Code show "model | 5h 23% | 7d 41%" at the bottom, and saves those two numbers for AgentRelay.
+- The track shows the **remaining** share of the 5-hour and 7-day (all models) limits. Click the Claude lane or use **Claude plan usage** in the tray menu for usage, local reset times and the source.
+- Readings refresh about every five minutes. **Refresh quota** in the dialog checks Claude only and never resumes tasks. If a check fails, the last reading is marked as such for up to 30 minutes. Expired windows are hidden.
+- Claude Code reports the plan it is signed into. A warning appears if the latest Desktop session points to another account. Local requests may be shown without percentages. They are never converted to remaining quota.
+- **Show usage in the terminal too** is optional. It saves a script in `%APPDATA%\AgentRelay` and backs up Claude Code settings before adding a `statusLine` entry. It respects existing custom status lines. Turn it off to remove AgentRelay's entry. Existing installations keep their status line.
+- Quota readings inform the dashboard and notifications only. Interrupted sessions continue according to the reset time in the original error.
 
-Turning it off removes the entry and leaves your other settings alone. A status line of your own is never replaced. Limits: only Pro, Max and Ultra plans get these numbers, and they update whenever you use Claude Code. An older reading says what time it is from, so the reset time in the limit message still decides when a task continues.
+![Claude plan details with sample data](docs/claude-plan-en.png)
 
 ### WorkBuddy's credits
 
@@ -115,6 +118,8 @@ npm start
 ```
 
 `npm start -- --demo` opens the window with sample data. `npm start -- --demo --self-test` checks the demo window automatically. `npm test` runs the tests, `npm run dist` builds the installer and the portable app into `dist`. `node test/live.js` runs the real Codex and Claude programs against a local fake API in throwaway profiles, so no account or quota is used.
+
+For a demo-only screenshot use `npx electron scripts/screenshots.js --plan --lang=en --suffix=-en`. To verify a full automatic refresh cycle with a signed-in Claude Code account, run `npx electron test/claude-live.js --installed --cycle`. This needs the same version of AgentRelay installed and skips all task scanning and continuation. If you add `--screenshot` the real data stays in the local `dist` folder.
 
 To release, bump the version in `package.json` and push a tag such as `v1.0.2`. GitHub Actions tests, builds and attaches the installers to the release. Release notes live under `docs/release-notes/`.
 

@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { tailJsonl, readJson, fingerprint, run, findOnPath, listDirs, cleanTitle, nextClockTime } = require('../util');
 
+const { ClaudeUsage, parseActivity } = require('../claude-usage');
+
 const STATUS_SCRIPT = 'agentrelay-claude-usage.ps1';
 // Run by Claude Code on every status line refresh, with the session's details as JSON on standard input.
 const STATUS_SOURCE = `# Written by AgentRelay. Shows Claude's plan usage in the status line and saves it for AgentRelay.
@@ -37,6 +39,7 @@ class Claude {
   constructor({ home, env = process.env, dataDir } = {}) {
     this.id = 'claude'; this.name = 'Claude'; this.mode = 'auto';
     this.processNames = ['claude.exe'];
+    this.usage = new ClaudeUsage(this);
     this.env = env; this.home = home; this.dataDir = dataDir;
     this.usageFile = dataDir && path.join(dataDir, 'claude-usage.json');
     this.statusScript = dataDir && path.join(dataDir, STATUS_SCRIPT);
@@ -45,7 +48,9 @@ class Claude {
   }
 
   detect(processes) {
-    return { installed: fs.existsSync(path.join(this.config, 'projects')), running: processes.length > 0,
+    const projects = fs.existsSync(path.join(this.config, 'projects'));
+    const installed = projects || processes.length > 0 || Boolean(this.command() || this.desktopCommand());
+    return { installed, running: processes.length > 0,
       startedAt: processes.length ? Math.min(...processes.map((p) => p.startedAt)) : null };
   }
 
@@ -125,26 +130,53 @@ class Claude {
     return { at, reason: 'quota', resetsAt: clock ? nextClockTime(clock[1], clock[2] || 0, clock[3], clock[4], at) : null };
   }
 
-  /**
-   * Claude has no quota read-out that leaves its credentials alone. Its status line is the one exception: Claude Code hands
-   * the status line command the plan usage (Pro, Max and Ultra). With the person's consent AgentRelay registers a small status
-   * line script that saves those numbers. The reading is only as fresh as the last Claude Code reply, so it is shown but never
-   * decides when to continue: the reset time Claude reports with the limit still does that.
-   */
-  async quota({ settings } = {}) {
-    if (settings && !settings.usage) return null;
-    const data = readJson(this.usageFile);
-    if (!Number.isFinite(data?.at)) return null;
-    const now = Date.now();
-    const windows = [['five_hour', 5], ['seven_day', 168]].map(([key, hours]) => {
-      const w = data[key]; const used = Number(w?.used_percentage);
-      if (!w || !Number.isFinite(used)) return null;
-      const resetsAt = Number(w.resets_at) * 1000 || null;
-      // A window that has reset since the reading starts again from nothing.
-      return { hours, used: resetsAt && resetsAt < now ? 0 : Math.min(100, Math.max(0, used)), resetsAt: resetsAt && resetsAt < now ? null : resetsAt };
-    }).filter(Boolean);
-    if (!windows.length) return null;
-    return { advisory: true, everyCheck: true, at: data.at, windows, allowed: windows.every((w) => w.used < 100) };
+  // These are display readings only. An interrupted task uses its own reset time.
+  quota(options) { return this.usage.read(options); }
+  static parseActivity(output) { return parseActivity(output); }
+
+  /** Only look in Claude Desktop's normal versioned Windows installation layout. */
+  desktopCommand() {
+    if (!this.env.LOCALAPPDATA) return null;
+    const candidates = [];
+    for (const profile of listDirs(path.join(this.env.LOCALAPPDATA, 'Claude-Data'))) {
+      if (!/^claude_[a-z0-9]+$/i.test(path.basename(profile))) continue;
+      for (const version of listDirs(path.join(profile, 'claude-code'))) {
+        if (!/^\d+\.\d+\.\d+$/.test(path.basename(version))) continue;
+        for (const build of listDirs(version)) {
+          if (!/^[a-f0-9]{8,64}$/i.test(path.basename(build))) continue;
+          const exe = path.join(build, 'claude.exe');
+          if (fs.existsSync(exe)) candidates.push({ exe, version: path.basename(version) });
+        }
+      }
+    }
+    return candidates.sort((a, b) => b.version.localeCompare(a.version, 'en', { numeric: true }))[0]?.exe || null;
+  }
+
+  /** Only compare identifiers in the session directory layout. A recent
+   * Desktop project may predate a switch, so the result is just a hint. */
+  desktopMismatch(account) {
+    if (!account) return false;
+    let latest = 0; let mismatch = false;
+    for (const root of this.desktopRoots) {
+      for (const profile of listDirs(root).filter((p) => /^claude(?:_|$)/i.test(path.basename(p)))) {
+        for (const user of listDirs(path.join(profile, 'claude-code-sessions'))) {
+          for (const org of listDirs(user)) {
+            if (![user, org].every((p) => /^[\da-f-]{36}$/i.test(path.basename(p)))) continue;
+            try {
+              for (const name of fs.readdirSync(org)) {
+                if (!/^local_.*\.json$/.test(name)) continue;
+                const at = fs.statSync(path.join(org, name), { throwIfNoEntry: false })?.mtimeMs;
+                if (at > latest) {
+                  latest = at;
+                  mismatch = account !== fingerprint(path.basename(user), path.basename(org));
+                }
+              }
+            } catch { /* Desktop may be moving a session. */ }
+          }
+        }
+      }
+    }
+    return mismatch;
   }
 
   get settingsFile() { return path.join(this.config, 'settings.json'); }
