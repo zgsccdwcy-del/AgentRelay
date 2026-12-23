@@ -119,6 +119,7 @@ main {flex:1;overflow-y:auto; padding:20px max(var(--pad), (100% - 1430px) / 2) 
 .pin {position:absolute;z-index:2;top:50%;width:22px;height:22px;border-radius:50%;margin:-11px;display:inline-grid;place-items:center;background:#ed765d;color:white;box-shadow:0 0 0 2px var(--sheet);transition:transform .12s}
 button.pin:hover {transform:scale(1.18);z-index:4}
 .pin.reset {border:2px solid var(--accent);color:var(--accent);background:var(--sheet)}
+.pin.copied {background:var(--blue)}
 .pin.resumed {background:#147b69}
 .pin.finished {background:#159d80}
 .pin.failed,.pin.disabled {background:#c83851}
@@ -173,7 +174,7 @@ button.pin:hover {transform:scale(1.18);z-index:4}
 .labelReady,.labelRun,.flag.resumed,.flag.finished {background:var(--mint);color:var(--green)}
 .flag.failed,.flag.disabled,.labelAction {background:var(--rose);color:var(--red)}
 .labelDone,.labelIgnore {color:var(--soft);background:var(--muted)}
-.task-actions {justify-content:flex-end;gap:4px}
+.task-actions {justify-content:flex-end;gap:4px;flex-wrap:wrap}
 .task-actions .button {font-size:12.5px;padding-inline:10px;min-height:32px}
 .task-actions .button .icon {width:14px}
 .task-actions .delay {padding-inline:6px;color:var(--soft)}
@@ -231,6 +232,17 @@ textarea::placeholder {color:var(--soft)}
 dialog {background:var(--sheet);color:var(--ink);border:1px solid var(--line);box-shadow:0 16px 70px #0b153433;border-radius:16px;padding:22px 24px;width:min(540px,87vw);overflow-wrap:anywhere}
 dialog::backdrop {background:#08152e66;backdrop-filter:blur(3px)}
 .dialog-title {justify-content:space-between;margin-bottom:14px}
+.health-list {display:grid;gap:10px;margin:16px 0}
+.health-card {display:grid;grid-template-columns:34px minmax(0,1fr);gap:10px;align-items:start;border:1px solid var(--line);border-radius:10px;padding:12px 15px;background:var(--future)}
+.health-main {min-width:0}
+.health-title,.health-meta {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.health-title {justify-content:space-between;font-size:13px;color:var(--soft)}
+.health-title b {font-size:15px;color:var(--ink)}
+.health-title .ok {color:var(--green)}
+.health-meta {color:var(--soft);font-size:12px;margin-top:4px;gap:4px 14px}
+.health-main small {display:block;margin-top:4px}
+@media(max-width:910px){.top-actions>.plain{font-size:0;gap:0;padding:8px}}
+@media(max-width:880px){.task-actions .button {padding-inline:5px}}
 dialog h2 {font-size:19px}
 dialog h3 {margin:14px 0 6px}
 dialog p {color:var(--soft);font-size:13px;line-height:1.7;margin:5px 0}

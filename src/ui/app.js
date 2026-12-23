@@ -67,6 +67,30 @@ function dialog(title, content, footer = []) {
   d.replaceChildren(el('div', { class: 'dialog-title' }, el('h2', {}, title), close), ...content.filter(Boolean), el('div', { class: 'row' }, footer));
   if (!d.open) d.showModal();
 }
+async function showHealth() {
+  let rows;
+  try { rows = await relay.health(); } catch { toast(t.error('unexpected')); return; }
+  const line = (app) => {
+    const issue = app.error || app.quotaError || app.blocker;
+    const status = !app.installed ? 'healthMissing' : !app.on ? 'off' : app.error ? 'healthScanError' : app.running ? 'healthRunning' : 'healthClosed';
+    const source = t.has('health.' + app.quotaSource) ? t('health.' + app.quotaSource) : t('noQuotaCheck');
+    return el('div', { class: 'health-card' }, badge(app, true), el('div', { class: 'health-main' },
+      el('div', { class: 'health-title' }, el('b', {}, app.name), el('span', { class: issue ? 'warn' : app.on && app.running ? 'ok' : '' }, t(status))),
+      app.installed && app.on ? el('div', { class: 'health-meta' },
+        el('span', {}, t('healthTasks', { n: app.tasks })),
+        el('span', {}, app.lastScanAt ? t('lastScan', { time: t.time(app.lastScanAt), ms: app.lastScanMs }) : t('noScan')),
+        el('span', {}, app.lastQuotaAt && app.quotaSource ? source + ' · ' + t.time(app.lastQuotaAt) : source)) : null,
+      issue ? el('small', { class: 'warn' }, t.error(issue)) : null,
+      app.note === 'desktopSessionsHidden' ? el('small', {}, t('healthHidden')) : null));
+  };
+  const refresh = btn('refresh', 'healthRefresh', async (e) => {
+    const current = e.currentTarget;
+    await act(current, relay.check, 'updated');
+    if ($('detail').open && current.isConnected) await showHealth();
+  }, 'primary');
+  dialog(t('healthTitle'), [el('p', {}, t('healthHint')), el('div', { class: 'health-list' }, rows.map(line))],
+    [btn('download', 'exportLog', async (e) => act(e.currentTarget, async () => { if (await relay.export()) { $('detail').close(); toast(t('exported')); } })), refresh]);
+}
 $('detail').addEventListener('click', (e) => {
   if (e.target !== $('detail')) return;
   const box = e.target.getBoundingClientRect();
@@ -85,7 +109,7 @@ function render(next, force = false) {
   if (rebuild || $('topActions').dataset.paused !== String(paused)) {
     $('topActions').dataset.paused = String(paused);
     $('topActions').replaceChildren(...[view.demo && el('span', { class: 'demo' }, t('demo')),
-      el('span', { id: 'checked' }), paused ? btn('play', 'unpause', () => relay.pause(0), 'primary') : pauseMenu(),
+      el('span', { id: 'checked' }), btn('circleAlert', 'health', showHealth, 'plain'), paused ? btn('play', 'unpause', () => relay.pause(0), 'primary') : pauseMenu(),
       btn('refresh', 'refresh', async (e) => {
         if (refreshing) return;
         const b = e.currentTarget; refreshing = true; b.classList.add('spin');
@@ -125,7 +149,7 @@ function pauseMenu() {
 }
 
 // ---------- Track ----------
-const attention = (x) => !x.running && ['ask', 'assist', 'login', 'accountChanged', 'accountDisabled', 'tooMany', 'unknownReset', 'identityUnknown', 'failed', 'appClosed'].includes(x.why);
+const attention = (x) => !x.running && (Boolean(x.preflightError) || ['ask', 'assist', 'copied', 'login', 'accountChanged', 'accountDisabled', 'tooMany', 'unknownReset', 'identityUnknown', 'failed', 'appClosed'].includes(x.why));
 const isOpen = (x) => x.running || x.action !== 'none' || attention(x);
 const modes = { auto: ['play', 'modeAuto'], ask: ['ask', 'modeAsk'], continuous: ['infinity', 'modeContinuous'] };
 function modeChip() {
@@ -231,6 +255,7 @@ function trackPage() {
 const place = (at, now) => ((at - (now - BEFORE)) / (BEFORE + AFTER)) * 100;
 const clamp = (n) => Math.min(100, Math.max(0, n));
 const PIN = {
+  copied: { icon: 'copy', label: 'event.assist', tip: 'laneCopied' },
   stopped: { icon: 'pause', label: 'pinStopped', tip: 'laneStopped' }, reset: { icon: 'timerReset', label: 'pinReset', tip: 'laneReset' },
   resumed: { icon: 'play', label: 'pinResumed', tip: 'laneResumed' }, finished: { icon: 'check', label: 'pinFinished', tip: 'laneFinished' },
   failed: { icon: 'x', label: 'pinFailed', tip: 'laneFailed' }, disabled: { icon: 'ban', label: 'pinDisabled', tip: 'laneDisabled' },
@@ -242,7 +267,7 @@ function laneEvents(app, now) {
   const same = (a, b) => (a.key && b.key ? a.key === b.key : a.id && b.id ? a.id === b.id : a.title === b.title);
   const history = view.history.filter((e) => e.app === app.id).sort((a, b) => a.at - b.at);
   for (const [i, e] of history.entries()) {
-    const kind = { stopped: 'stopped', disabled: 'disabled', resumed: 'resumed', finished: 'finished', failed: 'failed' }[e.type];
+    const kind = { stopped: 'stopped', disabled: 'disabled', resumed: e.note === 'assist' ? 'copied' : 'resumed', finished: 'finished', failed: 'failed' }[e.type];
     if (!kind) continue;
     points.push({ kind, at: e.at, title: e.title });
     const next = history.slice(i + 1).find((x) => same(x, e) && ['stopped', 'disabled', 'resumed', 'finished', 'failed'].includes(x.type));
@@ -386,6 +411,7 @@ function showClaude(app, hint) {
   const periods = claudePeriods(q);
   const hasQuota = periods.some(Boolean);
   const body = [];
+  if (app.note === 'desktopSessionsHidden') body.push(el('p', { class: 'notice' }, icon('circleAlert'), t('claudeDesktopHidden')));
   if (q?.at && (hasQuota || q.stats)) {
     body.push(el('div', { class: 'plan-source' },
       el('span', {}, badge(app, true), t(q.source === 'statusLine' ? 'claudeStatusSource' : 'claudeSource')),
@@ -507,6 +533,7 @@ function showApp(app) {
   dialog(app.name, body, [btn('History', 'viewEvents', () => historyFor(app.id)), btn('Settings', app.id === 'workbuddy' ? 'creditUpdate' : 'appSettings', () => settingsFor(app.id), 'primary')]);
 }
 function taskReason(task) {
+  if (task.preflightError) return t.error(task.preflightError);
   if (task.why === 'otherTool') return t('handingOff', { tool: view.switcher || 'Cockpit Tools' });
   if (task.why === 'tooMany') return t('capReached', { n: view.settings.maxPerDay });
   if (task.why === 'quotaFailed' && appOf(task.app)?.quota?.unknown) return t('why.quotaUnverified');
@@ -555,8 +582,13 @@ function taskRow(task) {
   const actions = [];
   const flag = why === 'deferred' ? 'deferred' : why === 'ignored' ? 'labelIgnore' : why === 'copied' ? 'copiedLabel' : !isOpen(task) ? 'labelDone' : task.running ? 'labelRun' : ['ask', 'assist'].includes(why) ? 'labelReady' : attention(task) ? 'labelAction' : why === 'quota' ? 'labelWait' : 'waiting';
   if (!task.running && !['accountDisabled', 'ignored', 'handled', 'off'].includes(why)) {
-    actions.push(btn(assist ? 'copy' : 'play', assist ? 'assist' : why === 'failed' ? 'retry' : 'resume', (e) => resumeTask(task, e.currentTarget), attention(task) ? 'primary' : ''));
+    actions.push(btn(assist ? 'copy' : 'play', assist ? 'assist' : why === 'failed' ? 'retry' : 'resume', (e) => resumeTask(task, e.currentTarget), attention(task) && why !== 'copied' ? 'primary' : ''));
   }
+  if (why === 'copied') actions.push(button(t('assistSent'), (e) => act(e.currentTarget, async () => {
+    const result = await relay.verifyAssist(task.key);
+    if (result?.ok) toast(t(result.changed ? 'assistProgress' : 'assistWaiting'));
+    return result;
+  }), 'primary'));
   if (!assist) actions.push(btn('external', 'open', (e) => act(e.currentTarget, () => relay.open(task.app, task.key), view.demo ? 'simulated' : null), 'plain'));
   const ignore = async (on) => {
     try {

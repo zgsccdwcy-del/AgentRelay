@@ -76,31 +76,65 @@ class Antigravity {
     return windows.length ? { allowed: windows.every((w) => w.used < 100), windows } : null;
   }
 
-  async resume(task, { message, onPermission, onDone }) {
+  async preflight(task) {
+    if (!this.command()) return { ok: false, error: 'noCli' };
+    if (!fs.existsSync(task.cwd || '')) return { ok: false, error: 'noFolder' };
+    const file = path.join(this.root, task.store || 'antigravity', 'conversations', task.id + '.db');
+    if (!fs.existsSync(file)) return { ok: false, error: 'gone' };
+    const step = query(file, 'SELECT idx, step_type FROM steps ORDER BY idx DESC LIMIT 1')[0];
+    return step?.step_type === ERROR_STEP && task.key === task.id + ':' + step.idx
+      ? { ok: true } : { ok: false, error: 'gone' };
+  }
+
+  async resume(task, options) {
+    let last;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) {
+        // Retry only the connection or session load. When a prompt has been
+        // submitted we cannot know whether a disconnected server accepted it.
+        const check = await this.preflight(task);
+        if (!check.ok) return check;
+      }
+      last = await this.resumeOnce(task, options);
+      if (!last.retryLoad || attempt) break;
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    }
+    return last;
+  }
+
+  client(launch, handlers) { return new AcpClient(launch, handlers); }
+
+  async resumeOnce(task, { message, onPermission, onDone }) {
     const command = this.command();
     if (!command) return { ok: false, error: 'noCli' };
     const cwd = fs.existsSync(task.cwd || '') ? task.cwd : undefined;
     if (!cwd) return { ok: false, error: 'noFolder' };
-    let reply = ''; let loading = true;
-    const client = new AcpClient({ command, args: ['acp', '--app-data-dir', task.store || 'antigravity'], cwd }, {
-      onPermission,
+    let reply = ''; let loading = true; let permissionAsked = false;
+    const client = this.client({ command, args: ['acp', '--app-data-dir', task.store || 'antigravity'], cwd }, {
+      onPermission: (request) => { permissionAsked = true; return onPermission?.(request); },
       onUpdate: (update) => { if (!loading && update.sessionUpdate === 'agent_message_chunk') reply = (reply + (update.content?.text || '')).slice(-2000); },
     });
     try {
       await client.initialize();
       await client.request('session/load', { sessionId: task.id, cwd, mcpServers: [] });
+      const latest = await this.preflight(task);
+      if (!latest.ok) { await client.close(); return latest; }
       loading = false;
       const turn = client.request('session/prompt', { sessionId: task.id, prompt: [{ type: 'text', text: message }] }, 0)
         .then(() => (DISABLED.test(reply) ? { ok: false, error: 'accountDisabled' } : LIMITED.test(reply) ? { ok: false, error: 'limitedAgain' } : { ok: true }),
           (error) => ({ ok: false, error: error.message }));
       // Quick refusals arrive within seconds; anything longer is real work.
-      const early = await Promise.race([turn, new Promise((resolve) => setTimeout(resolve, 15000, null))]);
+      let timer;
+      const early = await Promise.race([turn, new Promise((resolve) => { timer = setTimeout(resolve, 15000, null); })]);
+      clearTimeout(timer);
       if (early) { await client.close(); return early; }
       turn.then(async (result) => { await client.close(); onDone?.(result); });
       return { ok: true, note: 'running', stop: () => client.close() };
     } catch (error) {
       await client.close();
-      return { ok: false, error: error.message };
+      const retryLoad = loading && !permissionAsked && !DISABLED.test(error.message) && !LIMITED.test(error.message) &&
+        /timed out|exited|EOF|ECONN|network|EPIPE/i.test(error.message);
+      return { ok: false, error: error.message, retryLoad };
     }
   }
 

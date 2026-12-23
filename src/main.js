@@ -126,7 +126,7 @@ function push() { if (window && !window.isDestroyed() && (demo || window.isVisib
 function updateTray() {
   if (!tray) return;
   const { apps, pausedUntil } = engine.snapshot();
-  const waiting = apps.flatMap((a) => a.tasks).filter((task) => !task.running && (task.action === 'wait' || ['failed', 'accountDisabled', 'tooMany'].includes(task.why))).length;
+  const waiting = apps.flatMap((a) => a.tasks).filter((task) => !task.running && (task.action === 'wait' || ['failed', 'copied', 'accountDisabled', 'tooMany'].includes(task.why))).length;
   const paused = pausedUntil > Date.now();
   const text = paused ? t('pausedManual') : waiting ? t('waitingN', { n: waiting }) : t('allMoving');
   const enablePlan = store.settings.apps.claude.on && store.settings.apps.claude.usage;
@@ -179,6 +179,8 @@ function registerIpc() {
     return action(...args);
   });
   handle('view', () => view());
+  handle('health', () => engine.health());
+  handle('verifyAssist', (key) => engine.verifyAssist(String(key)));
   handle('check', () => engine.check({ forceQuota: true }));
   handle('refreshClaude', () => demo ? true : engine.refreshClaude());
   handle('claudeLine', (on) => {

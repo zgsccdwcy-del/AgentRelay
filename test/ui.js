@@ -60,6 +60,12 @@ app.whenReady().then(async () => {
   assert.equal(await count('.task'), 3);
   assert.equal(await count('.lane .warn'), 1);
   await shoot('track');
+  await click('#topActions .plain');
+  assert.equal(await count('#detail[open] .health-card'), 4);
+  await shoot('health');
+  await click('#detail .row .primary');
+  assert.equal(await count('#detail[open] .health-card'), 4);
+  await click('#detail .square');
   win.webContents.send('show-claude'); await wait(140);
   assert.equal(await count('dialog[data-plan=true][open] .plan-detail'), 2);
   await click('#detail .square');
@@ -178,8 +184,13 @@ app.whenReady().then(async () => {
   await shoot('narrow-activity');
   await run("window.relay.view().then(s => render(s))");
   await run("document.querySelector('#page').scrollTop=500"); await shoot('narrow-queue');
-  await click('.task .primary'); assert.equal(await count('.task'),2);
-  await click('.queue-head .segments button',2); assert.equal(await count('.task'),2);
+  await click('.task .primary'); assert.equal(await count('.task'),3);
+  assert.equal(await count('.task .copiedLabel'), 1);
+  assert.equal(await run("document.querySelector('.copiedLabel').closest('li').innerText.includes('assistSent')"), false);
+  await shoot('awaiting-paste');
+  await run("document.querySelector('.copiedLabel').closest('li').querySelector('.primary').click()");
+  await wait(200); assert.equal(await count('.task'),2);
+  await click('.queue-head .segments button',2); assert.equal(await count('.task'),1);
   assert.deepEqual(errors, []);
   console.log('UI passed'); app.exit();
 }).catch((error) => { console.error(error,errors); app.exit(1); });

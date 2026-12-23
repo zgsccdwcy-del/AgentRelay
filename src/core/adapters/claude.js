@@ -50,8 +50,22 @@ class Claude {
   detect(processes) {
     const projects = fs.existsSync(path.join(this.config, 'projects'));
     const installed = projects || processes.length > 0 || Boolean(this.command() || this.desktopCommand());
-    return { installed, running: processes.length > 0,
+    const desktopRunning = processes.some((p) => /\\WindowsApps\\Claude_[^\\]+\\app\\Claude\.exe$/i.test(p.path || ''));
+    return { installed, running: processes.length > 0, desktopRunning,
       startedAt: processes.length ? Math.min(...processes.map((p) => p.startedAt)) : null };
+  }
+
+  desktopSessionCount(since = 0) {
+    let count = 0;
+    for (const root of this.desktopRoots) for (const profile of listDirs(root).filter((d) => /claude/i.test(path.basename(d))))
+      for (const account of listDirs(path.join(profile, 'claude-code-sessions'))) for (const org of listDirs(account)) {
+        for (const name of fs.readdirSync(org, { withFileTypes: true })) {
+          if (!/^local_.*\.json$/.test(name.name)) continue;
+          const file = path.join(org, name.name); const stat = fs.statSync(file, { throwIfNoEntry: false });
+          if (stat?.mtimeMs >= since) count++;
+        }
+      }
+    return count;
   }
 
   account() {

@@ -82,6 +82,16 @@ exports.engine = (store) => {
       return changed();
     },
     pause: (minutes) => { pausedUntil = minutes ? Date.now() + minutes * 60_000 : 0; return changed(); },
+    verifyAssist: async (key) => {
+      const app = apps.find((a) => a.id === 'workbuddy');
+      app.tasks = app.tasks.filter((x) => x.key !== key);
+      await changed(); return { ok: true, changed: true };
+    },
+    health: () => snapshot().apps.map((a) => ({ id: a.id, name: a.name, installed: a.installed, on: store.settings.apps[a.id].on,
+      running: a.running, tasks: a.tasks.filter((x) => x.action !== 'none' || x.why === 'copied').length, lastScanAt: checkedAt, lastScanMs: 8, lastQuotaAt: checkedAt,
+      quotaSource: a.quota ? a.quota.source || a.id : null, quotaError: null, error: null, note: null,
+      quota: a.quota ? { source: a.quota.source || 'demo', stale: false, desktopMismatch: false,
+        windows: a.quota.windows?.length || 0, stats: Boolean(a.quota.credits?.days) } : null })),
     snapshot,
   });
 };

@@ -7,6 +7,7 @@ const SETTLE = 20_000; // give a freshly started app time to load
 const GRACE = 60_000; // limits can lag slightly behind their announced reset time
 const HANDOFF = 3 * 60_000; // an account switcher that continues tasks itself gets this long to do it
 // Account switchers that continue Codex tasks after switching. Leaving them a head start avoids sending the message twice.
+const PREFLIGHT_CODES = new Set(['appClosed', 'gone', 'alreadyQueued', 'noFolder', 'noCli', 'accountDisabled', 'healthPreflight']);
 const SWITCHERS = { 'cockpit-tools.exe': 'Cockpit Tools' };
 
 /**
@@ -79,8 +80,14 @@ class Engine extends EventEmitter {
   constructor({ adapters, store, listProcesses, defaultMessage, askPermission }) {
     super();
     Object.assign(this, { adapters, store, listProcesses, defaultMessage, askPermission });
-    this.apps = new Map(adapters.map((a) => [a.id, { id: a.id, name: a.name, mode: a.mode, installed: false, running: false, startedAt: null, quota: null, tasks: [], error: null }]));
+    this.apps = new Map(adapters.map((a) => [a.id, {
+      id: a.id, name: a.name, mode: a.mode, installed: false, running: false, startedAt: null,
+      quota: null, tasks: [], error: null, lastScanAt: 0, lastScanMs: 0, lastQuotaAt: 0,
+      quotaSource: null, quotaError: null, note: null,
+    }]));
     this.runs = new Map();
+    this.resumeLocks = new Set();
+    this.preflightErrors = new Map();
     this.alerted = new Set();
   }
 
@@ -130,16 +137,28 @@ class Engine extends EventEmitter {
     const { settings, state } = this.store;
     view.on = settings.apps[adapter.id].on;
     try {
+      const scanStarted = Date.now();
       const prevStart = view.startedAt;
       Object.assign(view, adapter.detect(processes));
       if (!view.on || !view.installed) {
         if (adapter.id === 'claude') adapter.usage?.clear();
-        Object.assign(view, { tasks: [], quota: null, error: null, blocked: false, quotaFailed: false, checkedQuota: 0 });
+        Object.assign(view, { tasks: [], quota: null, error: null, blocked: false, quotaFailed: false, checkedQuota: 0, lastScanAt: 0, lastQuotaAt: 0, quotaError: null, quotaSource: null, note: null });
         return;
       }
       if (!adapter.accountWithQuota) this.#trackAccount(adapter, view);
       const now = Date.now();
       const tasks = (await adapter.scan({ since: now - settings.maxAgeHours * HOUR, app: view })).filter((t) => !inFolders(t.cwd, settings.excludeFolders));
+      view.lastScanAt = Date.now();
+      view.lastScanMs = view.lastScanAt - scanStarted;
+      view.note = null;
+      if (adapter.id === 'claude' && view.desktopRunning && !tasks.length) {
+        try {
+          if (adapter.desktopSessionCount?.(now - settings.maxAgeHours * HOUR)) view.note = 'desktopSessionsHidden';
+        } catch { /* Optional Desktop metadata cannot block transcript scanning. */ }
+      }
+      for (const key of this.preflightErrors.keys()) {
+        if (key.startsWith(adapter.id + ':') && !tasks.some((t) => adapter.id + ':' + t.key === key)) this.preflightErrors.delete(key);
+      }
       const newest = tasks.reduce((best, t) => (!best || t.at > best.at ? t : best), null);
       const latest = [...tasks].filter((t) => t.reason === 'account').sort((a, b) => b.at - a.at)[0];
       view.blocked = Boolean(latest && latest === newest && !this.#accountChanged(latest));
@@ -196,6 +215,10 @@ class Engine extends EventEmitter {
         if (!latestTask) { view.tasks = view.tasks.filter((x) => x.key !== task.key); continue; }
         if (this.stopped || this.store.settings !== settings || this.runs.has(task.key)) continue;
         if (this.#describe(latestTask, adapter, view).action !== 'resume') continue;
+        const preflight = await this.#preflight(adapter, latestTask);
+        if (!preflight.ok || this.stopped || this.store.settings !== settings ||
+            this.runs.has(task.key) || this.resumeLocks.has(task.key) ||
+            this.#describe(latestTask, adapter, view).action !== 'resume') continue;
         if (adapter.accountWithQuota && Date.now() - view.checkedQuota > SETTLE) {
           this.again = this.forceQuota = true;
           break;
@@ -204,6 +227,7 @@ class Engine extends EventEmitter {
       }
     } catch (error) {
       view.error = error.message;
+      view.lastScanAt ||= Date.now();
     }
   }
 
@@ -217,7 +241,8 @@ class Engine extends EventEmitter {
       if (latest?.type === 'failed') verdict.why = 'failed';
       if (latest?.note === 'assist') verdict.why = 'copied';
     }
-    return { ...task, ...verdict, running: Boolean(run) };
+    const preflightError = this.preflightErrors.get(adapter.id + ':' + task.key);
+    return { ...task, ...verdict, running: Boolean(run), preflightError: run || verdict.action === 'none' ? null : preflightError };
   }
 
   async #current(adapter, task) {
@@ -365,18 +390,58 @@ class Engine extends EventEmitter {
   /** A person clicked "continue": their choice outranks every waiting rule except a disabled account. */
   async resumeNow(app, key, message) {
     const found = this.find(app, key);
-    if (!found || this.runs.has(key) || this.stopped) return { ok: false, error: 'gone' };
-    const { adapter, task } = found;
-    const current = await this.#current(adapter, task);
-    const view = this.apps.get(app);
-    const { state, settings } = this.store;
-    if (!current || this.runs.has(key) || this.stopped || !settings.apps[app].on || state.ignored[key] || view.error) return { ok: false, error: 'gone' };
-    if (current.reason === 'account' || view.blocked) return { ok: false, error: 'accountDisabled' };
-    const why = this.#describe(current, adapter, view).why;
-    if (state.handled[key] && !['failed', 'copied'].includes(why)) return { ok: false, error: 'gone' };
-    const result = await this.#resume(adapter, current, { manual: true, text: message });
-    this.check();
-    return { ok: result.ok, error: result.error, note: result.note };
+    if (!found || this.runs.has(key) || this.resumeLocks.has(key) || this.stopped) return { ok: false, error: 'gone' };
+    this.resumeLocks.add(key);
+    try {
+      const { adapter, task } = found;
+      const { state, settings } = this.store;
+      const current = await this.#current(adapter, task);
+      const view = this.apps.get(app);
+      if (!current || this.runs.has(key) || this.stopped || !settings.apps[app].on || state.ignored[key] || view.error) return { ok: false, error: 'gone' };
+      if (current.reason === 'account' || view.blocked) return { ok: false, error: 'accountDisabled' };
+      const why = this.#describe(current, adapter, view).why;
+      if (state.handled[key] && !['failed', 'copied'].includes(why)) return { ok: false, error: 'gone' };
+      const preflight = await this.#preflight(adapter, current);
+      if (!preflight.ok) { this.emit('change'); return { ok: false, error: preflight.error }; }
+      if (this.stopped || this.store.settings !== settings || this.runs.has(key) || state.ignored[key] ||
+          !this.find(app, key) || view.blocked) return { ok: false, error: 'gone' };
+      const result = await this.#resume(adapter, current, { manual: true, text: message });
+      this.check();
+      return { ok: result.ok, error: result.error, note: result.note };
+    } finally { this.resumeLocks.delete(key); }
+  }
+
+  async #preflight(adapter, task) {
+    if (!adapter.preflight) return { ok: true };
+    const key = adapter.id + ':' + task.key;
+    let result;
+    try { result = await adapter.preflight(task, { app: this.apps.get(task.app), settings: this.store.settings.apps[task.app] }); }
+    catch { /* Do not expose arbitrary CLI errors or paths to the health dialog. */ }
+    if (result?.ok) { this.preflightErrors.delete(key); return result; }
+    const error = PREFLIGHT_CODES.has(result?.error) ? result.error : 'healthPreflight';
+    this.preflightErrors.set(key, error);
+    return { ok: false, error };
+  }
+
+  // A paste confirmation is a read-only recheck of WorkBuddy. Do not call
+  // check(), which can launch unrelated work or change the clipboard.
+  async verifyAssist(key) {
+    const found = this.find('workbuddy', key);
+    const { settings } = this.store;
+    const view = this.apps.get('workbuddy');
+    if (!found || this.stopped || !settings.apps.workbuddy.on || this.runs.has(key) ||
+        this.#describe(found.task, found.adapter, view).why !== 'copied') return { ok: false, error: 'gone' };
+    const started = Date.now();
+    try {
+      const current = await this.#current(found.adapter, found.task);
+      if (this.stopped || settings !== this.store.settings) return { ok: false, error: 'gone' };
+      if (!current) view.tasks = view.tasks.filter((t) => t.key !== key);
+      view.lastScanAt = Date.now();
+      view.lastScanMs = view.lastScanAt - started;
+      view.error = null;
+      this.emit('change');
+      return { ok: true, changed: !current };
+    } catch { return { ok: false, error: 'healthScan' }; }
   }
 
   setIgnored(app, key, ignored) {
@@ -425,6 +490,28 @@ class Engine extends EventEmitter {
       return { ...view, tasks: tasks.map((task) => this.#describe(task, adapter, view)) };
     });
     return { switcher: this.switcher, apps, history: this.store.state.history.slice(-200), pausedUntil: this.store.state.pausedUntil, checkedAt: this.checkedAt || 0 };
+  }
+
+  health() {
+    return this.snapshot().apps.map((app) => {
+      const q = app.quota;
+      const enabled = app.installed && app.on;
+      const usageOff = app.id === 'claude' && !this.store.settings.apps.claude.usage;
+      const source = usageOff ? 'off' : app.id === 'claude'
+        ? (['usage', 'statusLine', 'activity'].includes(q?.source) ? q.source : null) : q ? app.id : null;
+      const blocker = app.tasks.find((x) => x.preflightError)?.preflightError;
+      const missing = enabled && !usageOff && (app.quotaFailed || q?.stale || q?.unknown ||
+        (app.id === 'claude' && !!app.checkedQuota && !q?.windows?.length && !q?.stats));
+      return {
+        id: app.id, name: app.name, installed: app.installed, on: app.on, running: app.running,
+        tasks: app.tasks.filter((x) => x.running || x.action !== 'none' ||
+          ['failed', 'copied', 'tooMany', 'accountDisabled'].includes(x.why)).length,
+        lastScanAt: app.lastScanAt, lastScanMs: app.lastScanMs,
+        lastQuotaAt: usageOff ? 0 : q?.at || app.checkedQuota || 0,
+        quotaSource: source, quotaError: missing ? 'healthQuota' : null,
+        error: app.error ? 'healthScan' : null, blocker: PREFLIGHT_CODES.has(blocker) ? blocker : null, note: app.note,
+      };
+    });
   }
 }
 

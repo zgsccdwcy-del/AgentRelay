@@ -8,7 +8,9 @@ Works with **Codex**, **Claude**, **Antigravity** and **WorkBuddy**. Windows onl
 
 ![Track page](docs/track-en.png)
 
-Each app gets a lane on the track, with time running left to right. A red pin marks where a task stopped, red stripes the wait for quota, a white ring the reset, a yellow pin the continue and a green check the finish. Remaining quota sits on the right.
+Each app has a lane. Orange stripes show the wait, a blue ring marks an expected quota reset and a green play icon marks a continuation. Select the right column for quota or credit details.
+
+**New in 1.0.4** — Open Health at the top of the window for per-app scan times, quota sources and pending tasks. When recent Claude Desktop sessions have no identifiable quota stop, AgentRelay shows a hint and leaves the conversations alone.
 
 ## Download
 
@@ -46,10 +48,10 @@ Python and Node.js are not needed. The installer is not code-signed, so Windows 
 
 | App | How | Needs |
 |---|---|---|
-| Codex | Automatic: queues the message on the task, then wakes the task. The message is sent exactly once. | Codex desktop app, open |
+| Codex | Checks the latest turn and queue before sending. An existing queued message blocks a duplicate. | Codex desktop app, open |
 | Claude | Automatic: `claude --bg --resume` continues the session in the background. No permission-skipping flags are ever passed. | The `claude` command (Claude Code) |
 | Antigravity | Automatic: loads the conversation through `agy acp` and sends the message. Asks you about permissions. | The `agy` command |
-| WorkBuddy | Assisted: opens the conversation with the message copied, you paste and send. WorkBuddy's command line only works with the desktop app's sign-in, and AgentRelay does not read its credentials. | WorkBuddy desktop app |
+| WorkBuddy | Choose **Copy message and open**, paste and send in WorkBuddy, then use **Sent · Recheck** to check the interruption. This only reads local WorkBuddy records. | WorkBuddy desktop app |
 
 ### Claude's remaining quota
 
@@ -88,11 +90,11 @@ Both can run at the same time:
 
 | Situation | Who continues the task |
 |---|---|
-| Codex after a switch or restart through Cockpit Tools | Cockpit Tools goes first. AgentRelay waits 3 minutes and continues the task only if it is still stopped |
+| Codex after a switch or restart through Cockpit Tools | Cockpit Tools goes first. AgentRelay allows 3 minutes in standard mode or 20 seconds in Unlimited mode, then checks the turn and queue again |
 | Codex waiting for quota on the same account | AgentRelay |
 | Claude, WorkBuddy and the other apps | AgentRelay |
 
-That way no task gets the continue message twice. AgentRelay notices Cockpit Tools by `cockpit-tools.exe` running; nothing needs to be set up.
+This helps avoid duplicate sends. AgentRelay detects a running `cockpit-tools.exe` automatically.
 
 Suggested setup:
 

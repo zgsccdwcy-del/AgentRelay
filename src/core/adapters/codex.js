@@ -103,16 +103,20 @@ class Codex {
     return { allowed: result.ordinaryUsageAllowed === true, unknown: typeof result.ordinaryUsageAllowed !== 'boolean', windows };
   }
 
-  async resume(task, { message }) {
+  preflight(task) {
     if (!this.exe) return { ok: false, error: 'appClosed' };
-    // A manual continuation or another helper may have started a new turn
-    // during the last quota check. Never enqueue for that new turn.
-    if (this.lastTurn(task.id)?.turn_id !== task.key) return { ok: false, error: 'gone' };
-    const queued = query(path.join(this.home, 'queue_1.sqlite'), 'SELECT COUNT(*) AS n FROM queued_items WHERE thread_id = ?', task.id)[0].n;
-    if (!queued) {
-      const result = await run(this.exe, ['queue', '--thread', task.id, '--message', message], { cwd: this.home });
-      if (result.code !== 0) return { ok: false, error: result.stderr.trim().slice(-200) };
-    }
+    const latest = this.lastTurn(task.id);
+    if (!latest || latest.turn_id !== task.key) return { ok: false, error: 'gone' };
+    const queued = query(path.join(this.home, 'queue_1.sqlite'), 'SELECT COUNT(*) AS n FROM queued_items WHERE thread_id = ?', task.id)[0]?.n || 0;
+    if (queued) return { ok: false, error: 'alreadyQueued' };
+    return { ok: true };
+  }
+
+  async resume(task, { message }) {
+    const preflight = this.preflight(task);
+    if (!preflight.ok) return preflight;
+    const result = await run(this.exe, ['queue', '--thread', task.id, '--message', message], { cwd: this.home });
+    if (result.code !== 0) return { ok: false, error: result.stderr.trim().slice(-200) };
     for (let attempt = 0; attempt < 3; attempt++) {
       const latest = this.lastTurn(task.id);
       if (!latest) return { ok: false, error: 'gone' };
